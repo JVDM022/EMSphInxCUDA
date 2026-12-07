@@ -32,6 +32,7 @@
 #include <cuda_runtime.h>
 #include <cublas_v2.h>
 #include <cufft.h>
+#include <string>
 
 #include "gpu/xcorr_gpu.hpp"
 #include "gpu/xcorr_math.hpp"
@@ -236,9 +237,9 @@ namespace emsphinx {
 
 			//@brief: first pass of (normalized) arg max over each pattern's cross correlation grid
 			template <typename Real>
-			__global__ void peakPartialKernel(Real const * xc, Real const * rDen, const size_t len, Real * pv, uint64_t * pi) {
+			__global__ void peakPartialKernel(Real const * xc, Real const * rDen, const size_t len, const size_t xStr, Real * pv, uint64_t * pi) {
 				const size_t p = blockIdx.y;
-				Real const * x = xc + p * len;
+				Real const * x = xc + p * xStr;
 				Real     bv = negInf<Real>();
 				uint64_t bi = ~uint64_t(0);
 				for(size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < len; i += (size_t)gridDim.x * blockDim.x) {
@@ -254,7 +255,7 @@ namespace emsphinx {
 
 			//@brief: final pass of arg max + neighborhood extraction
 			template <typename Real>
-			__global__ void peakFinalKernel(Real const * pv, uint64_t const * pi, const unsigned int nPart, Real const * xc, Real const * rDen, const size_t len, const size_t slP, const size_t bwP, Peak<Real> * out, const size_t stride, const size_t phase) {
+			__global__ void peakFinalKernel(Real const * pv, uint64_t const * pi, const unsigned int nPart, Real const * xc, Real const * rDen, const size_t len, const size_t xStr, const size_t slP, const size_t bwP, Peak<Real> * out, const size_t stride, const size_t phase) {
 				const size_t p = blockIdx.x;
 				Real     bv = negInf<Real>();
 				uint64_t bi = ~uint64_t(0);
@@ -266,7 +267,7 @@ namespace emsphinx {
 				}
 				blockArgMax<Real, PeakBlock>(bv, bi);
 
-				Real const * x = xc + p * len;
+				Real const * x = xc + p * xStr;
 				__shared__ size_t nh[27];
 				__shared__ uint64_t idx;
 				if(0 == threadIdx.x) {
@@ -390,6 +391,7 @@ namespace emsphinx {
 			std::vector< std::unique_ptr<Phase> > phases;
 
 			size_t gridLen() const {return bwP * slP * slP;}
+			size_t gridStr() const {return (gridLen() + 63) / 64 * 64;}//per pattern stride of real grids (cuFFT needs aligned real pointers)
 			size_t fxcLen () const {return slP * slP * bwP;}
 		};
 
@@ -491,7 +493,7 @@ namespace emsphinx {
 				return sizeof(gm::Cplx<Real>) * (bw * bw            //gln
 				                               + kc * 2 * bw * bw * 2//gn + cm
 				                               + slP * slP * bwP    )//fxc
-				     + sizeof(Real) * bwP * slP * slP                //xc
+				     + sizeof(Real) * (bwP * slP * slP + 64)         //xc (padded stride)
 				     + (sizeof(Real) + sizeof(uint64_t)) * nPrt      //arg max partials
 				     + sizeof(Peak<Real>) * nPhs * 2;                //peaks (device + host)
 			}
@@ -507,6 +509,7 @@ namespace emsphinx {
 				const size_t bwP  = d.bwP;
 				const size_t vol  = d.fxcLen();
 				const size_t len  = d.gridLen();
+				const size_t xStr = d.gridStr();
 				const size_t rows = np * 2 * bw;
 
 				//zero spectra (systemic zeros and zero padding are never written)
@@ -532,14 +535,16 @@ namespace emsphinx {
 				//inverse FFT (z and y complex transforms of non zero columns, then real transforms along x for the lower half of euler space)
 				cufftHandle p2 = c2c.at(ph.nf);
 				for(size_t p = 0; p < np; p++) {
-					check(Lib<Real>::execC2C(p2 , fxc.ptr + p * vol                ), "2D inverse FFT");
-					check(Lib<Real>::execC2R(c2r, fxc.ptr + p * vol, xc.ptr + p * len), "1D inverse real FFT");
+					const cufftResult e2 = Lib<Real>::execC2C(p2 , fxc.ptr + p * vol                 );
+					if(CUFFT_SUCCESS != e2) check(e2, ("2D inverse FFT (pattern " + std::to_string(p) + " of " + std::to_string(np) + ")").c_str());
+					const cufftResult e1 = Lib<Real>::execC2R(c2r, fxc.ptr + p * vol, xc.ptr + p * xStr);
+					if(CUFFT_SUCCESS != e1) check(e1, ("1D inverse real FFT (pattern " + std::to_string(p) + " of " + std::to_string(np) + ")").c_str());
 				}
 
 				//arg max and neighborhood extraction
-				peakPartialKernel<Real><<<dim3(nPrt, (unsigned int)np), PeakBlock, 0, strm>>>(xc.ptr, ph.rDen.ptr, len, pv.ptr, pi.ptr);
+				peakPartialKernel<Real><<<dim3(nPrt, (unsigned int)np), PeakBlock, 0, strm>>>(xc.ptr, ph.rDen.ptr, len, xStr, pv.ptr, pi.ptr);
 				check(cudaGetLastError(), "peak search");
-				peakFinalKernel<Real><<<(unsigned int)np, PeakBlock, 0, strm>>>(pv.ptr, pi.ptr, nPrt, xc.ptr, ph.rDen.ptr, len, slP, bwP, pk.ptr, d.phases.size(), phs);
+				peakFinalKernel<Real><<<(unsigned int)np, PeakBlock, 0, strm>>>(pv.ptr, pi.ptr, nPrt, xc.ptr, ph.rDen.ptr, len, xStr, slP, bwP, pk.ptr, d.phases.size(), phs);
 				check(cudaGetLastError(), "peak extraction");
 			}
 
@@ -594,7 +599,7 @@ namespace emsphinx {
 			impl->gn  .resize(impl->kc * maxBatch * 2 * bw * bw);
 			impl->cm  .resize(impl->kc * maxBatch * 2 * bw * bw);
 			impl->fxc .resize(maxBatch * d.fxcLen());
-			impl->xc  .resize(maxBatch * d.gridLen());
+			impl->xc  .resize(maxBatch * d.gridStr());
 			impl->pv  .resize(maxBatch * impl->nPrt);
 			impl->pi  .resize(maxBatch * impl->nPrt);
 			impl->pk  .resize(maxBatch * d.phases.size());
