@@ -1,0 +1,138 @@
+# EMSphInx on GPUs / HPC
+
+This fork adds a CUDA backend to `IndexEBSD`. The expensive part of spherical indexing is the
+SO(3) cross-correlation: one 3D FFT of size `slP^3` (slP ≈ 2·bandwidth) per pattern and phase,
+followed by peak finding and, optionally, Newton refinement. All of that now runs on the GPU. The
+CPU threads only do image processing and the forward spherical harmonic transform for each pattern.
+
+## What runs where
+
+| Stage | Backend |
+|---|---|
+| Pattern read, background / CLAHE processing, back projection | CPU threads |
+| Spherical harmonic transform of the pattern | CPU threads (FFTW) |
+| Fill the cross-correlation spectrum for each phase | GPU (cuBLAS batched GEMM + scatter kernel) |
+| Inverse 3D FFT | GPU (cuFFT, using the same separable symmetry-pruned plan as the CPU code) |
+| Max-correlation search (normalized or unnormalized) | GPU |
+| Sub-voxel peak interpolation | CPU (27 values copied back for each pattern) |
+| Newton refinement (`refine = .true.`) | GPU (one thread block per orientation) |
+| Pseudo-symmetry checks | GPU (refinement jobs) |
+| Results / output files | CPU, in the same order as the CPU code path |
+
+The GPU results match the CPU results to rounding error (double precision throughout, no fast
+math). `TestGpuXCorr` checks this.
+
+## Building
+
+Requirements: CMake ≥ 3.18 (≥ 3.24 for `CMAKE_CUDA_ARCHITECTURES=native`), a C++14 compiler, and a
+CUDA toolkit ≥ 11 (with cuFFT and cuBLAS).
+
+```bash
+module load cmake gcc cuda fftw hdf5     # site specific
+hpc/build.sh $HOME/EMSphInx/build-cuda   # or: hpc/build.sh <dir> "80-real;90"
+```
+
+The equivalent plain CMake command:
+
+```bash
+cmake -S . -B build-cuda -DCMAKE_BUILD_TYPE=Release \
+      -DEMSPHINX_BUILD_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="80-real;90" \
+      -DEMSPHINX_BUILD_FFTW=OFF -DEMSPHINX_BUILD_HDF5=OFF   # with FFTW_ROOT / HDF5_ROOT set
+cmake --build build-cuda -j --target IndexEBSD
+```
+
+* `-DEMSPHINX_BUILD_CUDA=OFF` (the default) builds the original CPU-only program. In that build the
+  GPU options report "built without CUDA".
+* The system FFTW and HDF5 are found through `FFTW_ROOT` / `HDF5_ROOT`. EasyBuild's `EBROOTFFTW` /
+  `EBROOTHDF5` and the usual `*_DIR` / `*_HOME` variables also work. Without them, both libraries
+  are downloaded and built from source, which needs internet access on the build node.
+* Architectures: 70 = V100, 80 = A100, 86 = A40/RTX A6000, 89 = L40S, 90 = H100/GH200. The default
+  `70-real;80-real;90` also embeds PTX, so newer GPUs can JIT-compile it.
+
+## Validating on your system
+
+Run these on a GPU node:
+
+```bash
+build-cuda/test/TestGpuMath           # CPU-only check of the GPU math (no GPU needed)
+build-cuda/test/TestGpuBatch          # CPU-only check of the batched indexing driver
+build-cuda/test/TestGpuXCorr 53 256   # GPU vs CPU correlation + refinement, prints throughput
+build-cuda/test/TestGpuXCorr 88 128   # larger bandwidth
+```
+
+`TestGpuXCorr` exits with 0 on a pass, 1 on a failure, and 77 when it finds no GPU.
+
+## Running
+
+```
+IndexEBSD [--gpu | --cpu] [--gpus=0,1] [--gpu-batch=N] [--gpu-streams=N] [--threads=N] scan.nml
+```
+
+* If a GPU is present, the GPU is the default. `--cpu` forces the original code path.
+* `--gpus=` takes ordinals relative to `CUDA_VISIBLE_DEVICES`, which Slurm sets for you. The default
+  is every visible GPU.
+* `--threads=N` overrides the namelist `nthread`. `nthread = 0` / `--threads=0` now means every CPU
+  in the process' affinity mask (that is, the cores Slurm allocated), not every core in the node.
+* `--gpu-batch=N` sets the number of patterns correlated at once. By default it is chosen from free
+  GPU memory, capped at 64. In GPU mode, a namelist `batchsize ≤ 0` means "use the GPU batch size".
+* `--gpu-streams=N` sets the number of independent engines (CUDA stream + workspace) per GPU. The
+  default is 2, so one batch's host-side work overlaps another's GPU work.
+
+### Slurm
+
+* `hpc/index_gpu.slurm`: one scan on one node with one or more GPUs.
+  `sbatch hpc/index_gpu.slurm scan.nml`
+* `hpc/index_array.slurm`: many scans as a job array, one GPU per scan. This is how to scale to
+  many nodes.
+  `ls scans/*.nml > scans.txt; sbatch --array=1-$(wc -l < scans.txt)%16 hpc/index_array.slurm scans.txt`
+
+Set `EMSPHINX_EXE` to point to your `IndexEBSD`. Then adjust `--partition` / `--account` / `--gres`
+for your site.
+
+**CPU:GPU ratio.** Each pattern needs one forward SHT on the CPU and `phases × slP³` work on the
+GPU. At high bandwidth the GPU dominates, and 4–8 cores per GPU are enough. At low bandwidth
+(bw ≲ 60), use 12–16 cores per GPU. If `nvidia-smi` shows low utilisation, request more CPUs per GPU
+or raise `--gpu-streams`.
+
+**Multi-node.** There is no MPI layer. Indexing is embarrassingly parallel, so to spread one very
+large scan across nodes, split it into regions of interest (the namelist `roimask`) or tiles, and
+submit them as a job array.
+
+## GPU memory
+
+Each engine holds a workspace for every pattern in its batch: the complex spectrum, the real
+correlation cube, and the GEMM buffers. Each GPU also holds per-phase reference data. Approximate
+figures in double precision:
+
+| bandwidth | slP (FFT size) | per pattern in batch | per phase |
+|---:|---:|---:|---:|
+| 53  | 105 | 16 MiB  | 6.7 MiB |
+| 68  | 135 | 33 MiB  | 14 MiB |
+| 88  | 175 | 69 MiB  | 31 MiB |
+| 128 | 256 | 210 MiB | 97 MiB |
+| 180 | 360 | 569 MiB | 268 MiB |
+
+The automatic batch size uses about 75 % of free memory, divided among the engines on that GPU. On
+a 40 GB A100 at bw = 88 with 2 streams, that is about 64 patterns per batch per stream. At
+bw = 180, use `--gpu-streams=1` on 16 GB cards.
+
+## Code map
+
+| Path | Contents |
+|---|---|
+| `include/gpu/xcorr_math.hpp` | `__host__ __device__` math shared by the kernels and the CPU tests (spectrum fill, Wigner recursion, Newton step) |
+| `include/gpu/xcorr_gpu.hpp` | CUDA-free API: `DeviceData`, `Engine` (correlate a batch / refine jobs) |
+| `src/gpu/xcorr_gpu.cu` | kernels, cuFFT / cuBLAS orchestration |
+| `src/gpu/xcorr_stub.cpp` | stub used when CUDA is disabled |
+| `include/gpu/host.hpp` | host-side table construction and peak interpolation |
+| `include/gpu/indexer_gpu.hpp` | `EnginePool` (multi-GPU, multi-stream) and `BatchIndexer` (drop-in for `Indexer::indexImage` on batches) |
+| `include/modality/ebsd/idx.hpp` | GPU work items for `IndexEBSD` |
+| `test/gpu/*` | validation programs described above |
+
+## Limitations
+
+* Only `IndexEBSD` (the command line indexer) uses the GPU. The GUI and `MasterXcorr` are unchanged.
+* Patterns flagged for refinement only (the namelist refinement of an existing map) are refined on
+  the CPU.
+* Single precision is compiled into the library but not exposed. The indexer runs in double
+  precision so that its results match the CPU code.

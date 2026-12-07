@@ -104,3 +104,33 @@ target_link_libraries(TestXCorr  ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
 # include/util/*
 target_link_libraries(TestNML                      ${HDF5_LIBRARIES})
 
+
+################################
+#          GPU backend         #
+################################
+
+# validates the GPU math against the CPU implementation on the host (no GPU required)
+add_executable(TestGpuMath ${CMAKE_CURRENT_LIST_DIR}/gpu/xcorr_math.cpp)
+target_link_libraries(TestGpuMath ${FFTW_LIBRARIES})
+if(${EMSPHINX_BUILD_FFTW})
+	add_dependencies(TestGpuMath ${FFTW_DEPENDS})
+endif()
+
+# checks the batched (GPU) indexing orchestration against Indexer::indexImage using a host emulation of the engine (no GPU required)
+add_executable(TestGpuBatch ${CMAKE_CURRENT_LIST_DIR}/gpu/batch_indexer.cpp)
+target_link_libraries(TestGpuBatch ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
+if(${EMSPHINX_BUILD_FFTW})
+	add_dependencies(TestGpuBatch ${FFTW_DEPENDS})
+endif()
+if(${EMSPHINX_BUILD_HDF5})
+	add_dependencies(TestGpuBatch hdf5)
+endif()
+
+# end to end comparison of the CUDA engine against the CPU correlators (requires a GPU, exits 77 when none is present)
+if(EMSPHINX_BUILD_CUDA)
+	add_executable(TestGpuXCorr ${CMAKE_CURRENT_LIST_DIR}/gpu/xcorr_gpu.cpp)
+	target_link_libraries(TestGpuXCorr ${FFTW_LIBRARIES} emsphinx_gpu)
+	if(${EMSPHINX_BUILD_FFTW})
+		add_dependencies(TestGpuXCorr ${FFTW_DEPENDS})
+	endif()
+endif()

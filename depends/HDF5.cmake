@@ -99,7 +99,18 @@ if(EMSPHINX_BUILD_HDF5)
 	endif()
 
 else(EMSPHINX_BUILD_HDF5)
-	find_package(HDF5 REQUIRED COMPONENTS CXX PATHS "${HDF5_ROOT}") # search for HDF5
+	find_package(HDF5 QUIET COMPONENTS CXX PATHS "${HDF5_ROOT}") # search for HDF5 built with CMake (config mode)
+	if(NOT HDF5_FOUND)
+		# fall back to cmake's FindHDF5 module (works with autotools builds / HPC modules via h5c++ or HDF5_ROOT)
+		find_package(HDF5 MODULE COMPONENTS C CXX)
+		if(HDF5_FOUND)
+			include_directories(${HDF5_INCLUDE_DIRS})
+			add_definitions(${HDF5_DEFINITIONS})
+			set(HDF5_INCLUDE_DIR ${HDF5_INCLUDE_DIRS})
+			set(HDF5_LIBRARIES ${HDF5_CXX_LIBRARIES} ${HDF5_LIBRARIES})
+			list(REMOVE_DUPLICATES HDF5_LIBRARIES)
+		endif()
+	endif()
 	if(HDF5_FOUND) # hdf5 was found automatically
 		include_directories(${HDF5_INCLUDE_DIR}) # include hdf5 headers
 

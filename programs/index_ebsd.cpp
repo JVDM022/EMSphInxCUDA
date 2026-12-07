@@ -45,6 +45,24 @@
 
 #include "modality/ebsd/idx.hpp"
 
+#ifdef __linux__
+	#include <sched.h>
+#endif
+
+//@brief : get the number of CPUs this process may run on (respects batch scheduler / cgroup affinity masks)
+//@return: number of usable CPUs
+size_t usableCpus() {
+#ifdef __linux__
+	cpu_set_t set;
+	CPU_ZERO(&set);
+	if(0 == sched_getaffinity(0, sizeof(set), &set)) {
+		const int n = CPU_COUNT(&set);
+		if(n > 0) return (size_t)n;
+	}
+#endif
+	return ThreadPool::Concurrency();
+}
+
 int main(int argc, char *argv[]) {
 
 try {
@@ -55,16 +73,50 @@ try {
 	//                          Parse Arguments                           //
 	////////////////////////////////////////////////////////////////////////
 
+	//parse optional arguments
+	bool useGpu = emsphinx::gpu::available();//default to the GPU when it was compiled in (and a device is present)
+	bool gpuRequested = false;//did the user explicitly ask for the GPU
+	emsphinx::gpu::Options gpuOpt;
+	int threads = -1;//thread count override (-1 to use namelist value)
+	std::vector<std::string> pos;
+	for(int i = 1; i < argc; i++) {
+		const std::string arg(argv[i]);
+		auto value = [&](const std::string& key)->std::string {//get value of --key=value or --key value
+			if(arg.size() > key.size() && '=' == arg[key.size()]) return arg.substr(key.size() + 1);
+			if(i + 1 >= argc) throw std::runtime_error("missing value for " + key);
+			return std::string(argv[++i]);
+		};
+		auto is = [&](const std::string& key)->bool {return arg == key || 0 == arg.compare(0, key.size() + 1, key + "=");};
+		if     (arg == "--cpu"         ) {useGpu = false;}
+		else if(is("--threads"        )) {threads = std::stoi(value("--threads")); if(threads < 0) throw std::runtime_error("negative thread count");}
+		else if(arg == "--gpu"         ) {useGpu = gpuRequested = true;}
+		else if(is("--gpus"           )) {useGpu = gpuRequested = true; gpuOpt.devices   = emsphinx::gpu::parseDevices(value("--gpus"));}
+		else if(is("--gpu-batch"      )) {useGpu = gpuRequested = true; gpuOpt.batch     = (size_t)std::stoul(value("--gpu-batch"  ));}
+		else if(is("--gpu-streams"    )) {useGpu = gpuRequested = true; gpuOpt.perDevice = (size_t)std::stoul(value("--gpu-streams"));}
+		else if(arg.size() > 2 && 0 == arg.compare(0, 2, "--")) throw std::runtime_error("unknown option " + arg);
+		else pos.push_back(arg);
+	}
+
 	//check argument count
-	if(2 != argc) {
+	if(1 != pos.size()) {
 		std::cout << "useage: ";
-		std::cout << "\tindex using a nml file : " << argv[0] << " input.nml\n";
+		std::cout << "\tindex using a nml file : " << argv[0] << " [options] input.nml\n";
 		std::cout << "\tgenerate a template nml: " << argv[0] << " -t\n";
+		std::cout << "options:\n";
+		std::cout << "\t--cpu              : index on the CPU only (default when no GPU is available)\n";
+		std::cout << "\t--gpu              : index on all visible GPUs (default when compiled with CUDA and a GPU is present)\n";
+		std::cout << "\t--gpus=0,1,...     : index on the listed GPUs (ordinals are relative to CUDA_VISIBLE_DEVICES)\n";
+		std::cout << "\t--gpu-batch=N      : maximum number of patterns per GPU batch (default: chosen from free GPU memory)\n";
+		std::cout << "\t--gpu-streams=N    : concurrent work queues per GPU (default: 2)\n";
+		std::cout << "\t--threads=N        : number of CPU worker threads, overrides the namelist 'nthread' value (0 for all usable CPUs)\n";
+		std::cout << "\tCPU worker threads do image processing + spherical harmonic transforms in both modes,\n";
+		std::cout << "\t'nthread = 0' uses every CPU in this process' affinity mask (e.g. the CPUs allocated by Slurm)\n";
+		std::cout << "\tGPU support compiled: " << (emsphinx::gpu::available() ? "yes" : "no") << "\n";
 		return EXIT_FAILURE;
 	}
 
 	//check for template request
-	const std::string nmlName(argv[1]);
+	const std::string nmlName(pos[0]);
 	if(0 == nmlName.compare("-t")) {
 		std::ofstream os(std::string("IndexEBSD") + ".nml");//create programname.nml (in the future argv[0] could be used with std::filesystem to remove full path)
 		emsphinx::ebsd::Namelist nml;
@@ -84,11 +136,26 @@ try {
 		}
 	}
 
+	//apply thread count override and respect the affinity mask when using all CPUs
+	if(threads >= 0) nml.nThread = threads;
+	if(0 == nml.nThread) nml.nThread = (int32_t)usableCpus();
+
 	////////////////////////////////////////////////////////////////////////
 	//                    Read Inputs / Build Indexers                    //
 	////////////////////////////////////////////////////////////////////////
 
 	emsphinx::ebsd::IndexingData<Real> idxData(nml);
+
+	//switch to the GPU backend if requested / available
+	if(useGpu) {
+		const int nDev = emsphinx::gpu::deviceCount();
+		if(nDev < 1) {
+			if(gpuRequested) throw std::runtime_error(emsphinx::gpu::available() ? "GPU indexing requested but no CUDA devices are visible" : "GPU indexing requested but EMSphInx was built without CUDA (-DEMSPHINX_BUILD_CUDA=ON)");
+			useGpu = false;
+		} else {
+			idxData.enableGpu(gpuOpt);
+		}
+	}
 
 	////////////////////////////////////////////////////////////////////////
 	//                             Print Info                             //
@@ -133,7 +200,14 @@ try {
 	std::cout << "\tSide Length          : " << fft::fastSize(uint32_t(2 * nml.bw - 1)) << '\n';
 	std::cout << "\tROI Mask             : " << ( !nml.roi.hasShape() ? "entire scan" : nml.roi.to_string() )<< '\n';
 	std::cout << "\tThread Count         : " << idxData.threadCount << '\n';
-	std::cout << "\tBatch Size           : " << nml.batchSize << '\n';
+	std::cout << "\tBatch Size           : " << idxData.batchSize << '\n';
+	std::cout << "\tBackend              : " << (idxData.usingGpu() ? "GPU (CUDA)" : "CPU") << '\n';
+	if(idxData.usingGpu()) {
+		const std::vector<int> devs = gpuOpt.devices.empty() ? [](){std::vector<int> v; for(int i = 0; i < emsphinx::gpu::deviceCount(); i++) v.push_back(i); return v;}() : gpuOpt.devices;
+		for(const int d : devs) std::cout << "\tGPU " << d << "                : " << emsphinx::gpu::deviceDescription(d) << '\n';
+		std::cout << "\tGPU Engines          : " << idxData.gpuPool->size() << " (" << idxData.gpuPool->size() / std::max<size_t>(1, idxData.gpuPool->devices()) << " per device)\n";
+		std::cout << "\tGPU Batch Size       : " << idxData.gpuPool->maxBatch() << '\n';
+	}
 	std::cout.flush();
 
 	// const std::pair<size_t, size_t> scaleSize = idxData.indexers.front()->rescaledSize();
@@ -150,11 +224,9 @@ try {
 
 	//queue parallel indexing
 	Timer t;
-	size_t batches = idxData.pat->numPat() / nml.batchSize;//how many batches are needed
-	if(batches * nml.batchSize < idxData.pat->numPat()) ++batches;//extra batch for leftovers
+	size_t batches = idxData.pat->numPat() / idxData.batchSize;//how many batches are needed
+	if(batches * idxData.batchSize < idxData.pat->numPat()) ++batches;//extra batch for leftovers
 	for(size_t i = 0; i < batches; i++) {//loop over batches
-		const size_t start = i * nml.batchSize;//first pattern
-		const size_t end = std::min(start + nml.batchSize, idxData.pat->numPat());//last pattern
 		pool.schedule(std::bind(idxData.workItem, std::placeholders::_1));//queue indexing
 	}
 

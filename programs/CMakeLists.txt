@@ -95,7 +95,7 @@ endif()
 ################################
 
 # link
-target_link_libraries(IndexEBSD        ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
+target_link_libraries(IndexEBSD        ${FFTW_LIBRARIES} ${HDF5_LIBRARIES} emsphinx_gpu)
 target_link_libraries(MasterXcorr      ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
 target_link_libraries(PatternRepack                      ${HDF5_LIBRARIES})
 target_link_libraries(EBSPDims                           ${HDF5_LIBRARIES})
