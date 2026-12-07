@@ -9,11 +9,10 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --gres=gpu:1
-#SBATCH --cpus-per-task=16
+#SBATCH --cpus-per-task=20
 #SBATCH --mem=32G
 #SBATCH --time=01:00:00
-##SBATCH --partition=gpu
-##SBATCH --account=myproject
+#SBATCH --partition=camas        # WSU Kamiak H100 GPU partition
 #SBATCH --output=emsphinx-%A_%a.out
 set -euo pipefail
 
@@ -22,7 +21,7 @@ EXE="${EMSPHINX_EXE:-$HOME/EMSphInx/build-cuda/IndexEBSD}"
 NML="$(sed -n "${SLURM_ARRAY_TASK_ID}p" "$LIST")"
 [[ -n "$NML" ]] || { echo "no entry ${SLURM_ARRAY_TASK_ID} in $LIST"; exit 1; }
 
-# module load cuda/12.2 fftw/3.3.10 hdf5/1.12
+module load cuda gcc fftw hdf5 2>/dev/null || echo "warning: module load failed, check names with module avail"
 
 export OMP_NUM_THREADS=1
 echo "task ${SLURM_ARRAY_TASK_ID}: $NML on $(hostname) GPU ${CUDA_VISIBLE_DEVICES:-none}"

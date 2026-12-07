@@ -4,23 +4,22 @@
 # submit: sbatch hpc/index_gpu.slurm path/to/scan.nml
 #
 # Adjust partition / account / gres names for your site. CPU threads do the image processing and
-# spherical harmonic transforms that feed the GPUs; ~8-16 CPU cores per GPU keeps the GPU busy.
+# spherical harmonic transforms that feed the GPUs; ~20 CPU cores per GPU (camas nodes: 4x H100, 80 cores) keeps the GPU busy.
 #SBATCH --job-name=emsphinx
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --gres=gpu:2
-#SBATCH --cpus-per-task=32
+#SBATCH --cpus-per-task=40
 #SBATCH --mem=64G
 #SBATCH --time=02:00:00
-##SBATCH --partition=gpu
-##SBATCH --account=myproject
+#SBATCH --partition=camas        # WSU Kamiak H100 GPU partition
 #SBATCH --output=emsphinx-%j.out
 set -euo pipefail
 
 NML="${1:?usage: sbatch index_gpu.slurm scan.nml}"
 EXE="${EMSPHINX_EXE:-$HOME/EMSphInx/build-cuda/IndexEBSD}"
 
-# module load cuda/12.2 fftw/3.3.10 hdf5/1.12   # same modules as used for the build
+module load cuda gcc fftw hdf5 2>/dev/null || echo "warning: module load failed, check names with module avail"
 
 export OMP_NUM_THREADS=1   # EMSphInx uses its own thread pool
 

@@ -3,11 +3,13 @@
 #
 # usage: hpc/build.sh [build_dir] [cuda_archs]
 #   build_dir : where to build (default: ./build-cuda)
-#   cuda_archs: CMAKE_CUDA_ARCHITECTURES (default: "native" if the build node has a GPU,
-#               otherwise "70-real;80-real;90" = V100, A100, H100 + PTX for newer cards)
+#   cuda_archs: CMAKE_CUDA_ARCHITECTURES (default: "90" = H100, as on the Kamiak camas partition;
+#               use e.g. "80" for A100 or "70" for V100)
 #
 # Typical module setup (names differ between sites, adjust as needed):
-#   module load cmake/3.24 gcc/11 cuda/12.2 fftw/3.3.10 hdf5/1.12
+#   module load cmake gcc cuda fftw hdf5
+# On Kamiak build on a camas node:
+#   srun --partition=camas --gres=gpu:1 --cpus-per-task=20 --time=01:00:00 --pty bash
 #
 # FFTW / HDF5: if FFTW_ROOT / HDF5_ROOT (or EasyBuild's EBROOTFFTW / EBROOTHDF5) are set the
 # system libraries are used, otherwise they are downloaded and built from source.
@@ -15,13 +17,7 @@ set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="${1:-$PWD/build-cuda}"
-if [[ $# -ge 2 ]]; then
-	ARCHS="$2"
-elif command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
-	ARCHS="native"
-else
-	ARCHS="70-real;80-real;90"
-fi
+ARCHS="${2:-90}"
 
 [[ -z "${FFTW_ROOT:-}" && -n "${EBROOTFFTW:-}" ]] && export FFTW_ROOT="$EBROOTFFTW"
 [[ -z "${HDF5_ROOT:-}" && -n "${EBROOTHDF5:-}" ]] && export HDF5_ROOT="$EBROOTHDF5"
