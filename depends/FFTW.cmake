@@ -73,7 +73,7 @@ if(EMSPHINX_BUILD_FFTW) # download + build fftw
 	set(FFTW_SAVE "fftw-${FFTW_VER}.tar.gz")
 	
 	# common ccmake args for fftw versions
-	set(FFTW_OPTIONS -DBUILD_TESTS=OFF -DCMAKE_INSTALL_LIBDIR=lib) # force install to /lib/ (fftw defaults to /lib64/ on some systems)
+	set(FFTW_OPTIONS -DBUILD_TESTS=OFF -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -DCMAKE_BUILD_TYPE=Release) # force install to /lib/ (fftw defaults to /lib64/ on some systems)
 	if(EMSPHINX_BUILD_SHARED)
 		set(FFTW_OPTIONS ${FFTW_OPTIONS} -DBUILD_SHARED_LIBS=ON ) # build options (arguments for ccmake)
 	else()
