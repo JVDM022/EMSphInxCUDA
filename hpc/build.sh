@@ -19,6 +19,27 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="${1:-$PWD/build-cuda}"
 ARCHS="${2:-90}"
 
+# locate nvcc (PATH, then CUDA_HOME / CUDA_PATH / CUDA_ROOT / EBROOTCUDA / /usr/local/cuda)
+NVCC="$(command -v nvcc || true)"
+for d in "${CUDA_HOME:-}" "${CUDA_PATH:-}" "${CUDA_ROOT:-}" "${EBROOTCUDA:-}" /usr/local/cuda; do
+	[[ -z "$NVCC" && -n "$d" && -x "$d/bin/nvcc" ]] && NVCC="$d/bin/nvcc"
+done
+if [[ -z "$NVCC" ]]; then
+	echo "error: nvcc not found. Load the CUDA toolkit first, e.g.:" >&2
+	echo "  module avail cuda" >&2
+	echo "  module load cuda/<version>" >&2
+	echo "then check with: which nvcc" >&2
+	exit 1
+fi
+echo "using nvcc: $NVCC ($("$NVCC" --version | tail -1))"
+echo "using cmake: $(command -v cmake) ($(cmake --version | head -1))"
+
+# a previous failed configure caches the missing compiler: start that build dir fresh
+if [[ -f "$BUILD/CMakeCache.txt" ]] && ! grep -q "^CMAKE_CUDA_COMPILER:.*nvcc" "$BUILD/CMakeCache.txt"; then
+	echo "removing stale CMake cache in $BUILD"
+	rm -rf "$BUILD/CMakeCache.txt" "$BUILD/CMakeFiles"
+fi
+
 [[ -z "${FFTW_ROOT:-}" && -n "${EBROOTFFTW:-}" ]] && export FFTW_ROOT="$EBROOTFFTW"
 [[ -z "${HDF5_ROOT:-}" && -n "${EBROOTHDF5:-}" ]] && export HDF5_ROOT="$EBROOTHDF5"
 
@@ -29,6 +50,7 @@ if [[ -n "${HDF5_ROOT:-}" ]]; then DEPS+=(-DEMSPHINX_BUILD_HDF5=OFF); else echo 
 cmake -S "$SRC" -B "$BUILD" \
 	-DCMAKE_BUILD_TYPE=Release \
 	-DEMSPHINX_BUILD_CUDA=ON \
+	-DCMAKE_CUDA_COMPILER="$NVCC" \
 	-DCMAKE_CUDA_ARCHITECTURES="$ARCHS" \
 	-DEMSPHINX_BUILD_TESTS=ON \
 	"${DEPS[@]}"
