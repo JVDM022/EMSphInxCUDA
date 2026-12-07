@@ -86,6 +86,8 @@ IndexEBSD [--gpu | --cpu] [--gpus=0,1] [--gpu-batch=N] [--gpu-streams=N] [--thre
   many nodes.
   `ls scans/*.nml > scans.txt; sbatch --array=1-$(wc -l < scans.txt)%16 hpc/index_array.slurm scans.txt`
 
+* `hpc/kamiak.slurm`: ready-made version for the `camas` H100 partition on WSU Kamiak.
+
 Set `EMSPHINX_EXE` to point to your `IndexEBSD`. Then adjust `--partition` / `--account` / `--gres`
 for your site.
 

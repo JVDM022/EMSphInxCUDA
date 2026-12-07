@@ -1,0 +1,32 @@
+#!/bin/bash
+# EMSphInx GPU indexing on WSU Kamiak, "camas" GPU partition (nodes with 4x NVIDIA H100 + 80 cores).
+# GPU jobs on camas have priority and are not preempted.
+#
+# submit from the folder holding your namelist:
+#   sbatch ~/EMSphInx/hpc/kamiak.slurm scan.nml
+#
+# Before first use, on a login node, check partition and module names:
+#   sinfo -p camas -o "%P %N %G"       (the gres string, e.g. gpu:h100:4)
+#   module avail cuda gcc cmake fftw hdf5
+#SBATCH --job-name=emsphinx
+#SBATCH --partition=camas
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=20
+#SBATCH --mem=64G
+#SBATCH --time=04:00:00
+#SBATCH --output=emsphinx-%j.out
+set -euo pipefail
+
+NML="${1:?usage: sbatch kamiak.slurm scan.nml}"
+EXE="${EMSPHINX_EXE:-$HOME/EMSphInx/build-cuda/IndexEBSD}"
+
+# use the same modules that were loaded for the build (names from 'module avail')
+module load cuda gcc fftw hdf5 2>/dev/null || echo "warning: module load failed, check module names"
+
+export OMP_NUM_THREADS=1
+echo "node: $(hostname), GPUs: ${CUDA_VISIBLE_DEVICES:-none}, CPUs: ${SLURM_CPUS_PER_TASK}"
+nvidia-smi -L || true
+
+srun --cpu-bind=cores "$EXE" --gpu --threads="${SLURM_CPUS_PER_TASK}" "$NML"
