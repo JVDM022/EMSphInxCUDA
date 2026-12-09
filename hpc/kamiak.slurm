@@ -22,8 +22,12 @@ set -euo pipefail
 NML="${1:?usage: sbatch kamiak.slurm scan.nml}"
 EXE="${EMSPHINX_EXE:-$HOME/EMSphInx/build-cuda/IndexEBSD}"
 
-# use the same modules that were loaded for the build (names from 'module avail')
-module load ${EMSPHINX_MODULES:-gcc/11.5 cuda/12.2.0 hdf5/1.10.2} || echo "warning: module load failed, check names with module avail (or set EMSPHINX_MODULES)"
+# modules: the same ones the build used (names from 'module avail'); EMSPHINX_MODULES=none skips this
+EMSPHINX_SRC="${EMSPHINX_SRC:-$HOME/EMSphInx}"
+if [[ "${EMSPHINX_MODULES:-}" != none ]]; then
+	source "$EMSPHINX_SRC/hpc/modules.sh"
+	emsphinx_load_modules "${EMSPHINX_MODULES:-gcc/11.5 cuda/12.2.0 hdf5/1.10.2}" || exit 1
+fi
 
 export OMP_NUM_THREADS=1
 echo "node: $(hostname), GPUs: ${CUDA_VISIBLE_DEVICES:-none}, CPUs: ${SLURM_CPUS_PER_TASK}"

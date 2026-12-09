@@ -628,7 +628,7 @@ def act_submit(p):
 		args = "%s --gres=gpu:%d --cpus-per-task=%d --mem=%dG --time=%s --job-name=%s --chdir=%s --output=%s %s %s" % (
 			slurm_common(CONFIG["gpu_partition"]), gpus, cpus, mem, slurm_time(hours), shlex.quote("emsphinx-" + name),
 			rpath(rdir), rpath(rdir + "/" + name + "-%j.log"), rpath(CONFIG["src"] + "/hpc/kamiak.slurm"), shlex.quote(nml_name))
-		jid = sbatch(args, {"EMSPHINX_EXE": abs_remote(CONFIG["build"]) + "/IndexEBSD", "EMSPHINX_MODULES": CONFIG["modules"]})
+		jid = sbatch(args, {"EMSPHINX_EXE": abs_remote(CONFIG["build"]) + "/IndexEBSD", "EMSPHINX_MODULES": CONFIG["modules"], "EMSPHINX_SRC": abs_remote(CONFIG["src"])})
 		log("submitted job " + jid)
 		job = {"id": jid, "kind": "index", "name": name, "dir": rdir, "log": rdir + "/" + name + "-" + jid + ".log",
 			   "submitted": stamp, "host": CONFIG["host"], "outputs": [name + "_sphinx.ang", name + "_ipf.png", name + "_qual.png", name + "_sphinx.h5"],

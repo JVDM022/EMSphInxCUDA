@@ -14,13 +14,12 @@
 #SBATCH --output=emsphinx-build-%j.out
 set -euo pipefail
 
-SRC="${EMSPHINX_SRC:-$HOME/EMSphInx}"
-MODS="${EMSPHINX_MODULES:-gcc/11.5 cuda/12.2.0 hdf5/1.10.2}"
-echo "node: $(hostname), partition: ${SLURM_JOB_PARTITION:-?}, modules: $MODS"
-if ! module load $MODS; then
-	echo "error: could not load the modules '$MODS' on $(hostname)."
-	for m in $MODS; do module spider "$m" 2>&1 | sed -n '1,25p'; done
-	exit 1
+EMSPHINX_SRC="${EMSPHINX_SRC:-$HOME/EMSphInx}"
+SRC="$EMSPHINX_SRC"
+# modules: the same ones the build used (names from 'module avail'); EMSPHINX_MODULES=none skips this
+if [[ "${EMSPHINX_MODULES:-}" != none ]]; then
+	source "$EMSPHINX_SRC/hpc/modules.sh"
+	emsphinx_load_modules "${EMSPHINX_MODULES:-gcc/11.5 cuda/12.2.0 hdf5/1.10.2}" || exit 1
 fi
 if command -v h5cc > /dev/null; then export HDF5_ROOT="$(dirname "$(dirname "$(command -v h5cc)")")"; fi
 cd "$SRC"
