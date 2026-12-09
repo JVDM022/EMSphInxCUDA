@@ -27,7 +27,9 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.parse
+import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -859,6 +861,19 @@ class Handler(BaseHTTPRequestHandler):
 			return self.send(200, json.dumps({"error": privacy_hint(e)}))
 
 
+def code_version():
+	"""Fingerprint of this app's files, so a rebuilt app replaces a still-running older copy."""
+	h = hashlib.md5()
+	here = os.path.dirname(os.path.abspath(__file__))
+	for f in ("emsphinx_remote.py", "ui.html"):
+		try:
+			with open(os.path.join(here, f), "rb") as fh:
+				h.update(fh.read())
+		except OSError:
+			pass
+	return h.hexdigest()[:12]
+
+
 def main():
 	ap = argparse.ArgumentParser(description=APP_NAME)
 	ap.add_argument("--port", type=int, default=0, help="port (default: any free port)")
@@ -874,6 +889,25 @@ def main():
 		urllib.request.urlopen("http://127.0.0.1:%d/" % old["port"], timeout=1)
 	except Exception as e:
 		old = None if not hasattr(e, "code") else old  # HTTP 403 means it is alive
+	code = code_version()
+	if old and old.get("code") != code:  # an older copy of the app is still running: replace it
+		import urllib.request
+		try:
+			tok = urllib.parse.parse_qs(urllib.parse.urlparse(old["url"]).query)["token"][0]
+			req = urllib.request.Request("http://127.0.0.1:%d/api/quit" % old["port"], data=b"{}", method="POST",
+										 headers={"X-Token": tok, "Content-Type": "application/json"})
+			urllib.request.urlopen(req, timeout=3)
+		except Exception:
+			pass
+		for _ in range(50):  # wait until it has stopped listening
+			try:
+				urllib.request.urlopen("http://127.0.0.1:%d/" % old["port"], timeout=0.5)
+			except urllib.error.HTTPError:
+				time.sleep(0.1)
+				continue
+			except Exception:
+				break
+		old = None
 	if old and not args.no_browser:
 		webbrowser.open(old["url"])
 		return
@@ -881,7 +915,7 @@ def main():
 	srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
 	url = "http://127.0.0.1:%d/?token=%s" % (srv.server_address[1], TOKEN)
 	with open(state, "w") as f:
-		json.dump({"port": srv.server_address[1], "url": url, "pid": os.getpid()}, f)
+		json.dump({"port": srv.server_address[1], "url": url, "pid": os.getpid(), "code": code}, f)
 	os.chmod(state, 0o600)
 	print(APP_NAME, "running at", url, flush=True)
 	if not args.no_browser:
@@ -891,8 +925,9 @@ def main():
 	except KeyboardInterrupt:
 		pass
 	finally:
-		try:
-			os.remove(state)
+		try:  # only if a newer copy hasn't taken over the state file
+			if load_json("running.json", {}).get("pid") == os.getpid():
+				os.remove(state)
 		except OSError:
 			pass
 
