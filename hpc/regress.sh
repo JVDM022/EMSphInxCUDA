@@ -103,7 +103,10 @@ echo "work  : $WORK"
 echo "log   : $LOG"
 command -v nvidia-smi > /dev/null && nvidia-smi -L 2> /dev/null | head -4
 GPU=0
-"$EXE" --gpu --help 2>&1 | grep -q "GPU support compiled: yes" && nvidia-smi -L > /dev/null 2>&1 && GPU=1
+# (capture first: with pipefail, grep -q closing the pipe early would make the check fail)
+USAGE="$("$EXE" 2>&1)"  # no arguments prints the usage, including whether CUDA is compiled in
+if [[ "$USAGE" == *"GPU support compiled: yes"* ]] && nvidia-smi -L > /dev/null 2>&1; then GPU=1; fi
+echo "GPU indexing checks: $([[ $GPU -eq 1 ]] && echo enabled || echo "disabled (no CUDA build or no visible GPU)")"
 echo
 
 # 1/2. unit level checks
