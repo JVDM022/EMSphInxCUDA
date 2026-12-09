@@ -134,3 +134,23 @@ if(EMSPHINX_BUILD_CUDA)
 		add_dependencies(TestGpuXCorr ${FFTW_DEPENDS})
 	endif()
 endif()
+
+################################
+#      regression testing      #
+################################
+
+# simulate an EDAX style scan (.up1 + .ang ground truth + namelist) from an SHT master pattern
+add_executable(MakeTestScan ${CMAKE_CURRENT_LIST_DIR}/regress/make_scan.cpp)
+target_link_libraries(MakeTestScan ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
+
+# symmetry aware point by point comparison of two orientation maps
+add_executable(CompareMaps ${CMAKE_CURRENT_LIST_DIR}/regress/compare_maps.cpp)
+target_link_libraries(CompareMaps ${HDF5_LIBRARIES})
+
+if(${EMSPHINX_BUILD_FFTW})
+	add_dependencies(MakeTestScan ${FFTW_DEPENDS})
+endif()
+if(${EMSPHINX_BUILD_HDF5})
+	add_dependencies(MakeTestScan hdf5)
+	add_dependencies(CompareMaps  hdf5)
+endif()

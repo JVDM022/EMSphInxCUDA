@@ -62,6 +62,35 @@ build-cuda/test/TestGpuXCorr 88 128   # larger bandwidth
 
 `TestGpuXCorr` exits with 0 on a pass, 1 on a failure, and 77 when it finds no GPU.
 
+## Regression testing
+
+`hpc/regress.sh` runs every check in one go and prints a PASS / FAIL / SKIP table. Run it on a GPU
+node; without a GPU, the GPU checks are skipped.
+
+```bash
+hpc/regress.sh build-cuda                       # built-in checks + synthetic scan
+hpc/regress.sh build-cuda -- myscan.nml         # ... plus GPU vs CPU on your own scan
+sbatch hpc/regress.slurm myscan.nml             # the same as a Kamiak camas job
+```
+
+| Check | Compares | Passes when |
+|---|---|---|
+| `TestGpuMath`, `TestGpuBatch` | GPU math and batching logic, run on the CPU, vs the original code | errors at rounding level |
+| `TestGpuXCorr` (bw 53, 68, 88, 128) | GPU vs CPU correlation and refinement | < 1 % of orientations differ by more than 1e-6 |
+| synthetic scan, CPU vs truth | indexing of a simulated EDAX scan (`MakeTestScan`, Ni master pattern) vs the orientations it was simulated from | ≥ 95 % within 2° |
+| synthetic scan, GPU vs CPU | `IndexEBSD --gpu` vs `--cpu` output `.ang` | ≥ 99.5 % within 0.01°, quality metric within 1e-3 |
+| synthetic scan, CPU vs baseline | this build vs another `IndexEBSD` (`--baseline=`) | identical within 0.001° |
+| your scans (`-- a.nml b.nml`) | GPU vs CPU on real data | same as GPU vs CPU above |
+
+The synthetic scan is run with normalized and unnormalized correlation, each with and without
+refinement. Your own scans are indexed into a temporary folder, so your files are not touched. Use
+`roimask` to keep them short, because the CPU run is slow. Add `--keep` to keep the outputs and log
+for inspection.
+
+`CompareMaps a.ang b.ang [tolDeg] [maxFrac]` is the comparison tool on its own. It accounts for
+crystal symmetry and works with any two `.ang`, `.ctf` or EMSphInx `.h5` maps of the same scan, for
+example to compare EMSphInx with OIM's own indexing.
+
 ## Running
 
 ```
@@ -130,6 +159,7 @@ bw = 180, use `--gpu-streams=1` on 16 GB cards.
 | `include/gpu/indexer_gpu.hpp` | `EnginePool` (multi-GPU, multi-stream) and `BatchIndexer` (drop-in for `Indexer::indexImage` on batches) |
 | `include/modality/ebsd/idx.hpp` | GPU work items for `IndexEBSD` |
 | `test/gpu/*` | validation programs described above |
+| `test/regress/*`, `hpc/regress.sh` | synthetic scan generator, map comparison, regression driver |
 
 ## Limitations
 
