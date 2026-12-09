@@ -69,6 +69,7 @@
 		border-radius: var(--radius); padding: 12px 14px; box-shadow: 0 6px 24px rgba(0,0,0,.15); display: none; white-space: pre-wrap; }
 	#toast.err { border-color: var(--bad); }
 	#task { margin-top: 12px; display: none; }
+	input.fromfile { border-color: var(--good, #1a7f37); background: color-mix(in srgb, var(--good, #1a7f37) 8%, transparent); }
 	img.ipf { max-width: 100%; image-rendering: pixelated; border-radius: 7px; border: 1px solid var(--line); margin-top: 10px; }
 	.hidden { display: none !important; }
 	.muted { color: var(--muted); }
@@ -352,18 +353,20 @@ async function inspect() {
 	try {
 		const r = await api("inspect", {patfile, angfile});
 		const info = [];
+		const mark = (...ids) => ids.forEach((id) => { $(id).classList.add("fromfile"); $(id).title = "read from your file"; });
+		["patw", "path", "pcx", "pcy", "pcz", "thetac"].forEach((id) => { $(id).classList.remove("fromfile"); $(id).title = ""; });
 		if (r.angfile) $("angfile").value = r.angfile;
 		if (r.pattern) {
 			const p = r.pattern;
-			if (p.width) { $("patw").value = p.width; $("path").value = p.height; autoDelta(); }
+			if (p.width) { $("patw").value = p.width; $("path").value = p.height; mark("patw", "path"); autoDelta(); }
 			info.push(`Patterns: <b>${esc(p.format)}</b>` + (p.width ? `, <b>${p.width} × ${p.height}</b> px, <b>${p.count.toLocaleString()}</b> patterns` : " (enter the pattern size below)") + `, ${(p.bytes / 1e6).toFixed(1)} MB`);
 			$("patdset-wrap").classList.toggle("hidden", !["h5", "hdf", "hdf5", "oh5"].includes(p.format));
 			if (!$("name").value) $("name").value = patfile.split("/").pop().replace(/\.[^.]+$/, "");
 		}
 		if (r.ang) {
 			const a = r.ang;
-			if (a.xstar !== undefined) { $("pcx").value = a.xstar; $("pcy").value = a.ystar; $("pcz").value = a.zstar; $("vendor").value = "EDAX"; }
-			if (a.thetac !== undefined) $("thetac").value = a.thetac;
+			if (a.xstar !== undefined) { $("pcx").value = a.xstar; $("pcy").value = a.ystar; $("pcz").value = a.zstar; $("vendor").value = "EDAX"; mark("pcx", "pcy", "pcz"); }
+			if (a.thetac !== undefined) { $("thetac").value = a.thetac; mark("thetac"); }
 			if (a.cols) { $("cols").value = a.cols; $("rows").value = a.rows; $("xstep").value = a.xstep; $("ystep").value = a.ystep ?? a.xstep; }
 			info.push(`Scan: <b>${a.cols ?? "?"} × ${a.rows ?? "?"}</b> points, step <b>${a.xstep ?? "?"}</b> µm` + (a.grid && a.grid !== "SqrGrid" ? ` · <b style="color:var(--bad)">${esc(a.grid)} grid is not supported</b>` : ""));
 			const g = [`pattern center from the .ang: x* ${a.xstar ?? "?"}, y* ${a.ystar ?? "?"}, z* ${a.zstar ?? "?"}`];
@@ -372,6 +375,8 @@ async function inspect() {
 			$("geominfo").innerHTML = g.join(" · ");
 			if (r.pattern && r.pattern.count && a.cols && r.pattern.count < a.cols * a.rows) info.push(`<b style="color:var(--bad)">the pattern file has fewer patterns than scan points</b>`);
 		}
+		if (!r.ang) $("geominfo").innerHTML = "<b>No .ang found next to the patterns</b>: choose it above to fill in the pattern center and scan size.";
+		else $("geominfo").innerHTML = "Highlighted boxes were read from your files. " + $("geominfo").innerHTML;
 		$("manualscan").classList.toggle("hidden", !!$("angfile").value.trim());
 		$("fileinfo").innerHTML = info.join("<br>");
 	} catch (e) { toast(e.message, true); }

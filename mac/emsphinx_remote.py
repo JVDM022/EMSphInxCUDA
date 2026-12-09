@@ -224,9 +224,14 @@ def abs_remote(p):
 	return p
 
 
+def remote_name(local):
+	"""Name a local file gets on the cluster: spaces and odd characters become _ (safe for scp and namelists)."""
+	return re.sub(r"[^A-Za-z0-9_.+-]+", "_", os.path.basename(local))
+
+
 def upload(local, remote_dir):
 	"""Copy a local file into a remote folder, skipping it if a file of the same size is already there."""
-	name = os.path.basename(local)
+	name = remote_name(local)
 	size = os.path.getsize(local)
 	dest = remote_dir.rstrip("/") + "/" + name
 	have = run_remote("stat -c %%s %s 2>/dev/null || echo -1" % rpath(dest)).strip()
@@ -297,7 +302,7 @@ def nml_bool(v):
 
 def build_namelist(p, rdir):
 	"""Namelist text for a job (every line starts with exactly one space, as IndexEBSD requires)."""
-	pat = os.path.basename(p["patfile"])
+	pat = remote_name(p["patfile"])
 	ent = []
 	add = lambda k, v: ent.append(" %-11s = %s" % (k, v))
 	add("ipath", nml_str(rdir + "/"))
@@ -314,7 +319,7 @@ def build_namelist(p, rdir):
 	add("vendor", nml_str(p.get("vendor", "EDAX")))
 	add("thetac", repr(float(p.get("thetac", 10))))
 	if p.get("angfile"):
-		add("scandims", nml_str(os.path.basename(p["angfile"])))
+		add("scandims", nml_str(remote_name(p["angfile"])))
 	else:
 		add("scandims", "%d, %d, %s, %s" % (int(p["cols"]), int(p["rows"]), float(p["xstep"]), float(p.get("ystep") or p["xstep"])))
 	roi = (p.get("roi") or "").strip()
@@ -360,7 +365,7 @@ def start_task(title, func):
 			t["result"] = func(log)
 			t["status"] = "done"
 		except Exception as e:  # report every failure to the UI
-			log("error: " + str(e))
+			log("error: " + privacy_hint(e))
 			t["status"] = "failed"
 	threading.Thread(target=runner, daemon=True).start()
 	return tid
@@ -471,7 +476,11 @@ def act_inspect(p):
 		out["pattern"] = read_pattern_header(pat)
 		if not ang:
 			guess = os.path.splitext(pat)[0] + ".ang"
-			if os.path.isfile(guess):
+			if not os.path.isfile(guess):  # differently named: use the folder's only .ang
+				d = os.path.dirname(pat)
+				angs = [f for f in os.listdir(d) if f.lower().endswith(".ang") and not f.endswith("_sphinx.ang")]
+				guess = os.path.join(d, angs[0]) if len(angs) == 1 else ""
+			if guess:
 				ang = guess
 				out["angfile"] = guess
 	if ang:
@@ -479,6 +488,14 @@ def act_inspect(p):
 			raise RuntimeError(".ang file not found: " + ang)
 		out["ang"] = read_ang_header(ang)
 	return out
+
+
+def privacy_hint(e):
+	"""macOS blocks reading Documents / Desktop / Downloads until the app is allowed to."""
+	if sys.platform == "darwin" and isinstance(e, PermissionError):
+		return (str(e) + ". macOS is blocking access to this folder: open System Settings > Privacy & Security > "
+		        "Files and Folders (or Full Disk Access), allow EMSphInx Remote / python3, then try again.")
+	return str(e)
 
 
 def act_materials(p):
@@ -523,7 +540,7 @@ def act_submit(p):
 		run_remote("mkdir -p %s" % rpath(rdir))
 		for f in [pat] + ([ang] if ang else []):
 			log("uploading %s (%.1f MB)" % (os.path.basename(f), os.path.getsize(f) / 1e6))
-			log(os.path.basename(f) + ": " + upload(f, rdir))
+			log(remote_name(f) + ": " + upload(f, rdir))
 		nml = build_namelist(p, rdir)
 		nml_name = name + ".nml"
 		write_remote_file(rdir + "/" + nml_name, nml)
@@ -755,7 +772,7 @@ class Handler(BaseHTTPRequestHandler):
 		except Exception as e:  # every error goes back to the UI as a message
 			if not isinstance(e, (RemoteError, RuntimeError, ValueError, KeyError)):
 				traceback.print_exc()
-			return self.send(200, json.dumps({"error": str(e)}))
+			return self.send(200, json.dumps({"error": privacy_hint(e)}))
 
 
 def main():
