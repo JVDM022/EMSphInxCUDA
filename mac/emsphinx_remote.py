@@ -170,14 +170,50 @@ def is_local():
 
 def ssh_base(batch=True):
 	opts = ["-o", "ControlMaster=auto", "-o", "ControlPath=" + control_path(), "-o", "ControlPersist=12h",
-			"-o", "ServerAliveInterval=60", "-o", "ConnectTimeout=15"]
+			"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=15"]
 	if batch:
 		opts += ["-o", "BatchMode=yes"]
 	return opts
 
 
-def run_remote(cmd, timeout=120, check=True):
-	"""Run a bash command on the cluster (login shell, so modules / Slurm are on the PATH)."""
+def drop_connection():
+	"""Close the shared ssh connection; the next command opens a new one."""
+	if is_local():
+		return
+	try:
+		subprocess.run(["ssh"] + ssh_base() + ["-O", "exit", target()], capture_output=True, timeout=5)
+	except subprocess.TimeoutExpired:
+		pass
+
+
+WAKE = {"offset": time.time() - time.monotonic(), "lock": threading.Lock()}
+
+
+def check_wake():
+	"""After the Mac slept, the shared connection is usually dead without ssh knowing: drop it.
+
+	time.monotonic() stops while a Mac sleeps and time.time() doesn't, so their difference jumps."""
+	with WAKE["lock"]:
+		off = time.time() - time.monotonic()
+		slept = off - WAKE["offset"]
+		WAKE["offset"] = off
+	if slept > 30:
+		print("woke up after %.0f s asleep: reconnecting" % slept, flush=True)
+		drop_connection()
+
+
+def connection_lost(rc, msg):
+	"""ssh failed for network reasons (not authentication): worth one retry on a fresh connection."""
+	if rc != 255:
+		return False
+	return not any(k in msg for k in ("Permission denied", "Host key verification", "Could not resolve"))
+
+
+def run_remote(cmd, timeout=120, check=True, retry=True):
+	"""Run a bash command on the cluster (login shell, so modules / Slurm are on the PATH).
+
+	retry: run it again once on a fresh connection if the connection broke (not for sbatch)."""
+	check_wake()
 	if is_local():
 		args = ["bash", "-lc", cmd]
 	else:
@@ -186,6 +222,9 @@ def run_remote(cmd, timeout=120, check=True):
 		p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
 	except subprocess.TimeoutExpired:
 		raise RemoteError("timed out after %d s: %s" % (timeout, cmd[:80]))
+	if retry and not is_local() and connection_lost(p.returncode, p.stderr):
+		drop_connection()
+		return run_remote(cmd, timeout, check, retry=False)
 	if check and p.returncode != 0:
 		msg = (p.stderr.strip() or p.stdout.strip() or "exit code %d" % p.returncode)
 		if p.returncode == 255 and not is_local():
@@ -281,6 +320,7 @@ def upload(local, remote_dir, log=None):
 
 
 def stream_upload(local, name, size, q, start, log):
+	check_wake()
 	errf = tempfile.TemporaryFile()
 	proc = subprocess.Popen(["ssh"] + ssh_base() + [target(), "cat %s %s" % (">>" if start else ">", q)],
 							stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errf)
@@ -342,7 +382,7 @@ def write_remote_file(path, text):
 def sbatch(args_str, env=None):
 	"""Submit a job, returns the job id."""
 	env_str = " ".join("%s=%s" % (k, shlex.quote(v)) for k, v in (env or {}).items())
-	out = run_remote((("export " + env_str + "; ") if env_str else "") + "sbatch --parsable " + args_str)
+	out = run_remote((("export " + env_str + "; ") if env_str else "") + "sbatch --parsable " + args_str, retry=False)  # never submit twice
 	m = re.search(r"(\d+)", out.strip().splitlines()[-1] if out.strip() else "")
 	if not m:
 		raise RemoteError("sbatch didn't return a job id: " + out)
