@@ -610,6 +610,10 @@ def act_submit(p):
 
 	def work(log):
 		rdir = abs_remote(rdir_rel)
+		script = CONFIG["src"].rstrip("/") + "/hpc/kamiak.slurm"
+		if run_remote("grep -q EMSPHINX_MODULES %s && echo ok || echo old" % rpath(script)).strip() != "ok":
+			raise RemoteError("EMSphInx on the cluster is out of date (its job script doesn't load the right modules). "
+							  "Open Install & update, click Get latest version, then submit again; nothing was uploaded.")
 		log("creating " + rdir)
 		run_remote("mkdir -p %s" % rpath(rdir))
 		for f in [pat] + ([ang] if ang else []):
