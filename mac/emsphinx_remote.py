@@ -13,6 +13,7 @@
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -235,21 +236,82 @@ def remote_name(local):
 	return re.sub(r"[^A-Za-z0-9_.+-]+", "_", os.path.basename(local))
 
 
-def upload(local, remote_dir):
-	"""Copy a local file into a remote folder, skipping it if a file of the same size is already there."""
+def fmt_bytes(n):
+	return "%.1f GB" % (n / 1e9) if n >= 1e9 else "%.0f MB" % (n / 1e6)
+
+
+def upload(local, remote_dir, log=None):
+	"""Copy a local file into a remote folder.
+
+	The file is streamed through the shared ssh connection, so progress can be shown, and an
+	interrupted upload resumes where it stopped (when the start of the remote file matches)."""
 	name = remote_name(local)
 	size = os.path.getsize(local)
 	dest = remote_dir.rstrip("/") + "/" + name
-	have = run_remote("stat -c %%s %s 2>/dev/null || echo -1" % rpath(dest)).strip()
-	if have == str(size):
+	q = rpath(dest)
+	have = run_remote("stat -c %%s %s 2>/dev/null || echo -1" % q).strip()
+	have = int(have) if have.lstrip("-").isdigit() else -1
+	if have == size:
 		return "already uploaded"
 	if is_local():
 		shutil.copyfile(local, os.path.expanduser(dest))
-	else:
-		args = ["scp", "-q", "-p"] + ssh_base() + [local, target() + ":" + scp_path(dest)]
-		p = subprocess.run(args, capture_output=True, text=True)
-		if p.returncode != 0:
-			raise RemoteError("upload of %s failed: %s" % (name, p.stderr.strip()))
+		return "uploaded"
+
+	start = 0
+	if 0 < have < size:  # resume only if the part already there is the start of this file
+		n = min(have, 1 << 20)
+		with open(local, "rb") as f:
+			mine = hashlib.md5(f.read(n)).hexdigest()
+		theirs = run_remote("head -c %d %s | md5sum" % (n, q)).split()[0]
+		if mine == theirs:
+			start = have
+			if log:
+				log("%s: resuming at %s of %s" % (name, fmt_bytes(start), fmt_bytes(size)))
+
+	awake = None
+	if sys.platform == "darwin" and shutil.which("caffeinate"):  # keep the Mac from sleeping mid-upload
+		awake = subprocess.Popen(["caffeinate", "-i"])
+	try:
+		return stream_upload(local, name, size, q, start, log)
+	finally:
+		if awake:
+			awake.terminate()
+
+
+def stream_upload(local, name, size, q, start, log):
+	errf = tempfile.TemporaryFile()
+	proc = subprocess.Popen(["ssh"] + ssh_base() + [target(), "cat %s %s" % (">>" if start else ">", q)],
+							stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errf)
+	sent, t0, last = start, time.time(), 0.0
+	try:
+		with open(local, "rb") as f:
+			f.seek(start)
+			while True:
+				buf = f.read(4 << 20)
+				if not buf:
+					break
+				proc.stdin.write(buf)
+				sent += len(buf)
+				now = time.time()
+				if log and (now - last > 2 or sent == size):
+					last = now
+					rate = (sent - start) / max(now - t0, 1e-3)
+					left = (size - sent) / rate if rate > 0 else 0
+					log("%s: %s of %s (%d%%), %.1f MB/s, about %s left" % (
+						name, fmt_bytes(sent), fmt_bytes(size), 100 * sent // size, rate / 1e6,
+						"%d min" % (left // 60 + 1) if left >= 60 else "%d s" % left), update=True)
+		proc.stdin.close()
+	except (BrokenPipeError, OSError):
+		pass  # ssh went away: the error is reported below
+	rc = proc.wait()
+	errf.seek(0)
+	err = errf.read().decode(errors="replace").strip()
+	if rc != 0:
+		raise RemoteError("upload of %s stopped at %s of %s (%s). Submit again to resume." % (
+			name, fmt_bytes(sent), fmt_bytes(size), err or "connection lost"))
+	have = run_remote("stat -c %%s %s" % q).strip()
+	if have != str(size):
+		raise RemoteError("upload of %s is incomplete (%s of %d bytes). Submit again to resume." % (name, have, size))
 	return "uploaded"
 
 
@@ -363,8 +425,14 @@ def start_task(title, func):
 	with TASKS_LOCK:
 		TASKS[tid] = t
 
-	def log(msg):
-		t["log"].append(time.strftime("%H:%M:%S ") + msg)
+	def log(msg, update=False):
+		"""Add a line; update=True overwrites the previous line if it was also an update (progress)."""
+		line = time.strftime("%H:%M:%S ") + msg
+		if update and t.get("updating") and t["log"]:
+			t["log"][-1] = line
+		else:
+			t["log"].append(line)
+		t["updating"] = update
 
 	def runner():
 		try:
@@ -546,7 +614,7 @@ def act_submit(p):
 		run_remote("mkdir -p %s" % rpath(rdir))
 		for f in [pat] + ([ang] if ang else []):
 			log("uploading %s (%.1f MB)" % (os.path.basename(f), os.path.getsize(f) / 1e6))
-			log(remote_name(f) + ": " + upload(f, rdir))
+			log(remote_name(f) + ": " + upload(f, rdir, log))
 		nml = build_namelist(p, rdir)
 		nml_name = name + ".nml"
 		write_remote_file(rdir + "/" + nml_name, nml)
