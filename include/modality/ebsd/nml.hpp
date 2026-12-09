@@ -39,11 +39,98 @@
 #include <string>
 
 #include "idx/roi.h"
+#include <algorithm>
+#include <stdexcept>
+#include <cstdlib>
+#include <fstream>
+#if !defined(_WIN32)
+	#include <dirent.h>
+	#include <sys/stat.h>
+#endif
 #include "util/nml.hpp"
 
 namespace emsphinx {
 
 	namespace ebsd {
+		namespace detail {
+			//@brief  : check if a file exists and can be opened
+			inline bool fileExists(const std::string& f) {return !f.empty() && std::ifstream(f.c_str()).good();}
+
+			//@brief      : recursively search a folder for a file name
+			//@param dir  : folder to search
+			//@param name : file name to find (exact, without folders)
+			//@param depth: remaining recursion depth
+			//@return     : full path of the first match (folders visited in sorted order), or "" if not found
+			inline std::string findFile(const std::string& dir, const std::string& name, const int depth = 8) {
+			#if defined(_WIN32)
+				return "";
+			#else
+				if(depth < 0) return "";
+				DIR* d = opendir(dir.c_str());
+				if(NULL == d) return "";
+				std::vector<std::string> subs;
+				std::string found;
+				for(dirent* e = readdir(d); NULL != e; e = readdir(d)) {
+					const std::string n(e->d_name);
+					if(n.empty() || '.' == n[0]) continue;
+					const std::string full = dir + "/" + n;
+					struct stat st;
+					if(0 != stat(full.c_str(), &st)) continue;
+					if(S_ISDIR(st.st_mode)) subs.push_back(full);
+					else if(n == name) {found = full; break;}
+				}
+				closedir(d);
+				if(!found.empty()) return found;
+				std::sort(subs.begin(), subs.end());
+				for(const std::string& s : subs) {
+					found = findFile(s, name, depth - 1);
+					if(!found.empty()) return found;
+				}
+				return "";
+			#endif
+			}
+
+			//@brief : get the master pattern database folders to search
+			//@return: folders from EMSPHINX_SHT_DB (':' separated) followed by the database in the source tree (if any)
+			inline std::vector<std::string> shtDatabases() {
+				std::vector<std::string> dirs;
+				char const * env = std::getenv("EMSPHINX_SHT_DB");
+				if(NULL != env) {
+					const std::string str(env);
+					size_t start = 0;
+					while(start < str.size()) {
+						const size_t end = std::min(str.find(':', start), str.size());
+						if(end > start) dirs.push_back(str.substr(start, end - start));
+						start = end + 1;
+					}
+				}
+			#ifdef EMSPHINX_SHT_DB_DEFAULT
+				dirs.push_back(EMSPHINX_SHT_DB_DEFAULT);
+			#endif
+				return dirs;
+			}
+
+			//@brief      : find a master pattern file
+			//@param ipath: input path from the namelist
+			//@param name : master pattern file name from the namelist
+			//@return     : path to the file to read (throws if it can't be found)
+			//@note       : looks for (in order) an absolute path, ipath + name, then name inside each database folder
+			//              (as a relative path, then by file name anywhere below the folder)
+			inline std::string findMaster(const std::string& ipath, const std::string& name) {
+				if(!name.empty() && '/' == name[0] && fileExists(name)) return name;
+				if(fileExists(ipath + name)) return ipath + name;
+				const size_t slash = name.find_last_of("/\\");
+				const std::string base = std::string::npos == slash ? name : name.substr(slash + 1);
+				for(const std::string& db : shtDatabases()) {
+					if(fileExists(db + "/" + name)) return db + "/" + name;
+					const std::string f = findFile(db, base);
+					if(!f.empty()) return f;
+				}
+				std::string msg = "master pattern file '" + name + "' not found in ipath ('" + ipath + "')";
+				for(const std::string& db : shtDatabases()) msg += " or below '" + db + "'";
+				throw std::runtime_error(msg + " (file names must match exactly, including spaces and brackets)");
+			}
+		}
 
 		//@brief: encapsulation of all the parameters needed for EBSD indexing
 		struct Namelist {
@@ -242,7 +329,7 @@ namespace emsphinx {
 					//do nothing (we don't need patdset)
 			}
 			if(!pSymFile.empty()) patFile = ipath + patFile;
-			for(std::string& str : masterFiles) str = ipath + str;
+			for(std::string& str : masterFiles) str = detail::findMaster(ipath, str);//ipath, then the SHT database (EMSPHINX_SHT_DB)
 
 			//parse scan dimensions (before pattern center since this will overwrite values)
 			try{

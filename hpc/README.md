@@ -62,6 +62,33 @@ build-cuda/test/TestGpuXCorr 88 128   # larger bandwidth
 
 `TestGpuXCorr` exits with 0 on a pass, 1 on a failure, and 77 when it finds no GPU.
 
+## Master patterns (SHT database)
+
+The [SHT master pattern database](https://github.com/EMsoft-org/SHTdatabase) is included in the
+repository (`SHTdatabase-master/`), so you don't need to copy `.sht` files next to every scan. In
+the namelist, give just the file name:
+
+```
+masterfile = 'Ni (nickel) [A1] {20kV}.sht',
+```
+
+`IndexEBSD` looks for each `masterfile` in this order:
+1. as an absolute path;
+2. in `ipath` (the original behavior, so your own `.sht` files still take priority);
+3. in the folders listed in the environment variable `EMSPHINX_SHT_DB` (separate several with `:`),
+   first as a relative path and then by file name anywhere below each folder;
+4. in `SHTdatabase-master/` of the source tree the program was built from.
+
+The full path it found is printed at the start of the run ("File Name"). Names must match
+exactly, including spaces and brackets. To find the right one:
+
+```bash
+find ~/EMSphInx/SHTdatabase-master -name "*nickel*20kV*"
+```
+
+If a name isn't found, the error lists every place that was searched. If the database is moved
+after building, set `EMSPHINX_SHT_DB` to its new location.
+
 ## Regression testing
 
 `hpc/regress.sh` runs every check in one go and prints a PASS / FAIL / SKIP table. Run it on a GPU

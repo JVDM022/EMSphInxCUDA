@@ -38,6 +38,12 @@ cmake_minimum_required(VERSION 3.14) # for FetchContent_MakeAvailable (could fal
 
 set(CMAKE_CXX_STANDARD 11) # apparently you still need to explicitly request 2011 conformance in 2019...
 
+# bundled SHT master pattern database: master files named in a namelist are also searched for here
+# (in addition to the EMSPHINX_SHT_DB environment variable)
+if(EXISTS "${CMAKE_SOURCE_DIR}/SHTdatabase-master")
+	add_definitions(-DEMSPHINX_SHT_DB_DEFAULT="${CMAKE_SOURCE_DIR}/SHTdatabase-master")
+endif()
+
 ################################
 #       package options        #
 ################################

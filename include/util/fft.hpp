@@ -35,6 +35,7 @@
 #ifndef _FFTW_WRAP_
 #define _FFTW_WRAP_
 
+#include <cstdint>
 #include <complex>
 #include <type_traits>
 #include <vector>
