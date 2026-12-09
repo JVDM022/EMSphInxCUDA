@@ -89,6 +89,41 @@ find ~/EMSphInx/SHTdatabase-master -name "*nickel*20kV*"
 If a name isn't found, the error lists every place that was searched. If the database is moved
 after building, set `EMSPHINX_SHT_DB` to its new location.
 
+## Neighbor pattern averaging (NPAR / NLPAR)
+
+Noisy patterns index better after averaging each one with its neighbors in the scan. `IndexEBSD`
+can do this as a first step, on the CPU threads, before indexing on the GPU.
+
+| Method | What it does | Default window |
+|---|---|---|
+| NPAR (Wright et al. 2015) | plain mean of the neighborhood | 3×3 |
+| NLPAR (Brewick, Rowenhorst & Wright 2019) | mean weighted by how similar each neighbor's pattern is, so patterns from other grains get little weight and grain boundaries stay sharp | 7×7 |
+
+Turn it on in the namelist (lines must start with exactly one space):
+```
+ nlpar      = 3,
+ nlparlambda= 0.7,
+```
+or `npar = 1,`. Alternatively, on the command line: `--nlpar`, `--nlpar=2`, `--nlpar-lambda=0.9`,
+`--npar`, or `--no-average` to ignore the namelist setting. The number is the window half width
+(1 → 3×3, 2 → 5×5, 3 → 7×7). `nlparlambda` sets how readily dissimilar neighbors are still
+averaged in: larger values smooth more.
+
+The averaged patterns are written to `opath` as `<patfile>_nlpar.up2` (or `_npar`, or the name in
+`parfile`) and then indexed. To index the same averaged patterns again, for example with another
+bandwidth, set `patfile` to that `.up2` and turn averaging off. With a `roimask`, only points inside
+the region are averaged, though their neighbors outside it are still used. All patterns are held in
+memory while averaging, at their stored size (1 byte per pixel for `.up1`); the log prints the
+amount.
+
+On a simulated scan with heavy noise (`hpc/regress.sh` checks this every run), the share of points
+misindexed by more than 3° went from 30 % without averaging to 9 % with NPAR and 4 % with NLPAR. NPAR's
+remaining errors are mostly at grain boundaries, where it mixes patterns from two grains.
+
+The NLPAR weights follow the published method: noise is estimated from each pattern's nearest
+neighbor, distances are noise normalized, and the weight is `exp(-max(d, 0) / lambda^2)`. Results
+are close to, but not bit-for-bit the same as, other implementations such as PyEBSDIndex.
+
 ## Regression testing
 
 `hpc/regress.sh` runs every check in one go and prints a PASS / FAIL / SKIP table. Run it on a GPU
@@ -106,6 +141,7 @@ sbatch hpc/regress.slurm myscan.nml             # the same as a Kamiak camas job
 | `TestGpuXCorr` (bw 53, 68, 88, 128) | GPU vs CPU correlation and refinement | < 1 % of orientations differ by more than 1e-6 |
 | synthetic scan, CPU vs truth | indexing of a simulated EDAX scan (`MakeTestScan`, Ni master pattern) vs the orientations it was simulated from | ≥ 95 % within 2° |
 | synthetic scan, GPU vs CPU | `IndexEBSD --gpu` vs `--cpu` output `.ang` | ≥ 99.5 % within 0.01°, quality metric within 1e-3 |
+| noisy synthetic scan | misindexed points without averaging, with NPAR and with NLPAR | NPAR and NLPAR both reduce them, NLPAR at least as much as NPAR |
 | synthetic scan, CPU vs baseline | this build vs another `IndexEBSD` (`--baseline=`) | identical within 0.001° |
 | your scans (`-- a.nml b.nml`) | GPU vs CPU on real data | same as GPU vs CPU above |
 
@@ -186,6 +222,7 @@ bw = 180, use `--gpu-streams=1` on 16 GB cards.
 | `include/gpu/indexer_gpu.hpp` | `EnginePool` (multi-GPU, multi-stream) and `BatchIndexer` (drop-in for `Indexer::indexImage` on batches) |
 | `include/modality/ebsd/idx.hpp` | GPU work items for `IndexEBSD` |
 | `test/gpu/*` | validation programs described above |
+| `include/modality/ebsd/nlpar.hpp` | NPAR / NLPAR pattern averaging |
 | `test/regress/*`, `hpc/regress.sh` | synthetic scan generator, map comparison, regression driver |
 
 ## Limitations

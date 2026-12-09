@@ -15,6 +15,8 @@
 #   3. a synthetic EDAX scan (.up1 + .ang) simulated from the bundled Ni master pattern, indexed with
 #      normalized / unnormalized correlation, with / without refinement:
 #        CPU vs known orientations, GPU vs CPU, CPU vs --baseline
+#      and a very noisy synthetic scan indexed without averaging, with NPAR and with NLPAR
+#      (averaging must reduce misindexed points, NLPAR at least as much as NPAR)
 #   4. optional real scans: GPU vs CPU
 # Exit code: 0 all passed, 1 something failed. A summary table is printed at the end.
 set -uo pipefail
@@ -157,6 +159,44 @@ if "$T/MakeTestScan" "$SRC/data/Ni {20kV 75.7deg}.sht" "$SYN" $DIMS 0.05 7 >> "$
 	done
 else
 	record "synthetic scan generation" FAIL "MakeTestScan failed"
+fi
+
+# 3b. neighbor pattern averaging on a noisy synthetic scan: must reduce misindexing vs no averaging
+NOI="$WORK/noisy"
+mkdir -p "$NOI"
+if [[ $QUICK -eq 1 ]]; then NDIMS="16 12"; else NDIMS="30 20"; fi
+if "$T/MakeTestScan" "$SRC/data/Ni {20kV 75.7deg}.sht" "$NOI" $NDIMS 0.35 5 >> "$LOG" 2>&1; then
+	declare -A BADPCT
+	for m in raw npar nlpar; do
+		nml="$NOI/$m-in.nml"
+		cp "$NOI/scan.nml" "$nml"
+		[[ $m == npar  ]] && sed -i "s#^\(\s*bw\s*=\)# npar = 1,\n\1#I" "$nml"
+		[[ $m == nlpar ]] && sed -i "s#^\(\s*bw\s*=\)# nlpar = 3,\n\1#I" "$nml"
+		if index "$nml" cpu "$m-cpu"; then
+			out="$("$T/CompareMaps" "$NOI/$m-cpu.ang" "$NOI/truth.ang" 3 1 --no-metric 2>&1)"
+			echo "== noisy $m vs truth"$'\n'"$out" >> "$LOG"
+			BADPCT[$m]="$(grep -m1 "^above" <<< "$out" | sed 's/.*(\([0-9.e+-]*\)%.*/\1/')"
+		else
+			record "noisy scan $m: CPU" FAIL "IndexEBSD --cpu failed"
+		fi
+	done
+	if [[ -n "${BADPCT[raw]:-}" && -n "${BADPCT[npar]:-}" && -n "${BADPCT[nlpar]:-}" ]]; then
+		detail="points >3 deg off: raw ${BADPCT[raw]}%, npar ${BADPCT[npar]}%, nlpar ${BADPCT[nlpar]}%"
+		if awk -v r="${BADPCT[raw]}" -v a="${BADPCT[npar]}" -v b="${BADPCT[nlpar]}" 'BEGIN{exit !(a < r && b < r && b <= a)}'; then
+			record "noisy scan: NPAR / NLPAR improve indexing" PASS "$detail"
+		else
+			record "noisy scan: NPAR / NLPAR improve indexing" FAIL "$detail"
+		fi
+	fi
+	if [[ $GPU -eq 1 ]]; then
+		if index "$NOI/nlpar-in.nml" gpu nlpar-gpu; then
+			compare "noisy scan nlpar: GPU vs CPU" "$NOI/nlpar-gpu.ang" "$NOI/nlpar-cpu.ang" 0.01 0.005 --metric-tol=1e-3
+		else
+			record "noisy scan nlpar: GPU" FAIL "IndexEBSD --gpu failed"
+		fi
+	fi
+else
+	record "noisy scan generation" FAIL "MakeTestScan failed"
 fi
 
 # 4. real scans

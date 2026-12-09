@@ -44,6 +44,7 @@
 #include "modality/ebsd/nml.hpp"
 
 #include "modality/ebsd/idx.hpp"
+#include "modality/ebsd/nlpar.hpp"
 
 #ifdef __linux__
 	#include <sched.h>
@@ -78,6 +79,8 @@ try {
 	bool gpuRequested = false;//did the user explicitly ask for the GPU
 	emsphinx::gpu::Options gpuOpt;
 	int threads = -1;//thread count override (-1 to use namelist value)
+	int nparCli = -1, nlparCli = -1;//pattern averaging overrides (-1 to use namelist values)
+	double lamCli = -1;
 	std::vector<std::string> pos;
 	for(int i = 1; i < argc; i++) {
 		const std::string arg(argv[i]);
@@ -93,6 +96,12 @@ try {
 		else if(is("--gpus"           )) {useGpu = gpuRequested = true; gpuOpt.devices   = emsphinx::gpu::parseDevices(value("--gpus"));}
 		else if(is("--gpu-batch"      )) {useGpu = gpuRequested = true; gpuOpt.batch     = (size_t)std::stoul(value("--gpu-batch"  ));}
 		else if(is("--gpu-streams"    )) {useGpu = gpuRequested = true; gpuOpt.perDevice = (size_t)std::stoul(value("--gpu-streams"));}
+		else if(arg == "--npar"        ) {nparCli  = 1;}
+		else if(is("--npar"           )) {nparCli  = std::stoi(value("--npar" ));}
+		else if(arg == "--nlpar"       ) {nlparCli = 3;}
+		else if(is("--nlpar-lambda"   )) {lamCli   = std::stod(value("--nlpar-lambda"));}
+		else if(is("--nlpar"          )) {nlparCli = std::stoi(value("--nlpar"));}
+		else if(arg == "--no-average"  ) {nparCli = nlparCli = 0;}
 		else if(arg.size() > 2 && 0 == arg.compare(0, 2, "--")) throw std::runtime_error("unknown option " + arg);
 		else pos.push_back(arg);
 	}
@@ -109,6 +118,11 @@ try {
 		std::cout << "\t--gpu-batch=N      : maximum number of patterns per GPU batch (default: chosen from free GPU memory)\n";
 		std::cout << "\t--gpu-streams=N    : concurrent work queues per GPU (default: 2)\n";
 		std::cout << "\t--threads=N        : number of CPU worker threads, overrides the namelist 'nthread' value (0 for all usable CPUs)\n";
+		std::cout << "\t--npar[=N]         : average each pattern with its neighbors before indexing ((2N+1)x(2N+1) window, default N=1)\n";
+		std::cout << "\t--nlpar[=N]        : non-local (similarity weighted) pattern averaging, search window (2N+1)x(2N+1), default N=3\n";
+		std::cout << "\t--nlpar-lambda=X   : NLPAR smoothing strength (default 0.7, larger averages more)\n";
+		std::cout << "\t--no-average       : ignore npar / nlpar settings in the namelist\n";
+		std::cout << "\t                     (these override the namelist 'npar', 'nlpar' and 'nlparlambda' values)\n";
 		std::cout << "\tCPU worker threads do image processing + spherical harmonic transforms in both modes,\n";
 		std::cout << "\t'nthread = 0' uses every CPU in this process' affinity mask (e.g. the CPUs allocated by Slurm)\n";
 		std::cout << "\tGPU support compiled: " << (emsphinx::gpu::available() ? "yes" : "no") << "\n";
@@ -139,6 +153,33 @@ try {
 	//apply thread count override and respect the affinity mask when using all CPUs
 	if(threads >= 0) nml.nThread = threads;
 	if(0 == nml.nThread) nml.nThread = (int32_t)usableCpus();
+
+	//neighbor pattern averaging (NPAR / NLPAR): write an averaged pattern file and index that instead
+	if(nparCli  >= 0) {nml.nparRad  = nparCli ; if(nparCli  > 0) nml.nlparRad = 0;}
+	if(nlparCli >= 0) {nml.nlparRad = nlparCli; if(nlparCli > 0) nml.nparRad  = 0;}
+	if(lamCli    > 0) nml.nlparLam = lamCli;
+	if(nml.nparRad > 0 || nml.nlparRad > 0) {
+		emsphinx::ebsd::PatternAverage avg;
+		avg.mode   = nml.nlparRad > 0 ? emsphinx::ebsd::PatternAverage::Mode::NLPAR : emsphinx::ebsd::PatternAverage::Mode::NPAR;
+		avg.radius = nml.nlparRad > 0 ? nml.nlparRad : nml.nparRad;
+		avg.lambda = nml.nlparLam;
+		std::string out = nml.parFile;
+		if(out.empty()) {
+			std::string base = nml.patFile.substr(nml.patFile.find_last_of("/\\") == std::string::npos ? 0 : nml.patFile.find_last_of("/\\") + 1);
+			base = base.substr(0, base.find_last_of('.'));
+			out = base + "_" + avg.name() + ".up2";
+		}
+		out = nml.opath + out;
+		if(out == nml.patFile) throw std::runtime_error("averaged pattern file would overwrite the input patterns");
+		std::shared_ptr<emsphinx::ebsd::PatternFile> pat = emsphinx::ebsd::PatternFile::Read(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1]);
+		std::vector<char> mask = nml.roi.buildMask(nml.scanDims[0], nml.scanDims[1]);
+		if(std::none_of(mask.begin(), mask.end(), [](char c){return c != 0;})) mask.clear();//no roi -> everything
+		Timer t;
+		avg.run(*pat, nml.scanDims[0], nml.scanDims[1], mask, out, nml.nThread, [](const std::string& msg){std::cout << msg << std::endl;});
+		std::cout << "pattern averaging took " << t.poll() << " s\n";
+		nml.patFile = out;
+		nml.patName.clear();
+	}
 
 	////////////////////////////////////////////////////////////////////////
 	//                    Read Inputs / Build Indexers                    //

@@ -145,6 +145,10 @@ namespace emsphinx {
 			int32_t                  circRad        ;//circular mask radius
 			bool                     gausBckg       ;//should a gaussian background subtraction be applied
 			int32_t                  nRegions       ;//AHE tile count
+			int32_t                  nparRad        ;//NPAR  neighbor pattern averaging window half width (0 for off)
+			int32_t                  nlparRad       ;//NLPAR non-local pattern averaging search window half width (0 for off)
+			double                   nlparLam       ;//NLPAR smoothing parameter lambda
+			std::string              parFile        ;//name of averaged pattern file to write (relative to opath, empty for automatic)
 
 			double                   delta          ;//unbinned pixel size in microns
 			std::string              ven            ;//pattern center type
@@ -175,7 +179,7 @@ namespace emsphinx {
 			void clearInputs() {ipath = patFile = patName = pSymFile = ""; masterFiles.clear();}
 
 			//@brief: clear the pattern file image processing
-			void clearImPrc() {patDims[0] = patDims[1] = -1; circRad = -1; gausBckg = false; nRegions = 0;}
+			void clearImPrc() {patDims[0] = patDims[1] = -1; circRad = -1; gausBckg = false; nRegions = 0; nparRad = nlparRad = 0; nlparLam = 0.7; parFile.clear();}
 
 			//@brief: clear the pattern center
 			void clearPctr() {ven = "EMsoft"; pctr[0] = pctr[1] = pctr[2] = NAN; thetac = delta = NAN;}
@@ -278,6 +282,10 @@ namespace emsphinx {
 			circRad      = -1                        ;
 			gausBckg     = false                     ;
 			nRegions     = 10                        ;
+			nparRad      = 0                         ;
+			nlparRad     = 0                         ;
+			nlparLam     = 0.7                       ;
+			parFile      = ""                        ;
 			delta        = 50.0                      ;
 			ven          = "EMsoft"                  ;
 			pctr[0]      = 0.0                       ;
@@ -362,6 +370,15 @@ namespace emsphinx {
 			gausBckg =          nml.getBool("gausbckg");
 			nRegions = (size_t) nml.getInt ("nregions");//adaptive histogram grid resolution
 
+			//optional neighbor pattern averaging
+			try {nparRad  = nml.getInt   ("npar"       );} catch (...) {nparRad  = 0  ;}
+			try {nlparRad = nml.getInt   ("nlpar"      );} catch (...) {nlparRad = 0  ;}
+			try {nlparLam = nml.getDouble("nlparlambda");} catch (...) {nlparLam = 0.7;}
+			try {parFile  = nml.getString("parfile"    );} catch (...) {parFile.clear();}
+			if(nparRad < 0 || nlparRad < 0) throw std::runtime_error("npar / nlpar must be >= 0");
+			if(nparRad > 0 && nlparRad > 0) throw std::runtime_error("use either npar or nlpar, not both");
+			if(!(nlparLam > 0)) throw std::runtime_error("nlparlambda must be positive");
+
 			//parse pattern center
 			delta  = nml.getDouble("delta" );
 			thetac = nml.getDouble("thetac");
@@ -445,6 +462,16 @@ namespace emsphinx {
 			ss << "\n";
 			ss << "! how many regions should be used for adaptive histogram equalization (0 for no AHE)\n";
 			ss << " nregions   = " << nRegions << ",\n";
+			ss << "\n";
+			ss << "! neighbor pattern averaging before indexing (0 to disable), the value is the window half width:\n";
+			ss << "!   npar : plain average of the (2n+1)x(2n+1) neighborhood (1 -> 3x3)\n";
+			ss << "!   nlpar: similarity weighted (non-local) average over a (2n+1)x(2n+1) search window (3 -> 7x7), keeps grain boundaries sharp\n";
+			ss << "! nlparlambda: NLPAR smoothing strength (larger averages more, ~0.5-1.2)\n";
+			ss << "! the averaged patterns are saved in opath as <patfile>_npar.up2 / <patfile>_nlpar.up2 (or 'parfile') and can be reused as patfile\n";
+			ss << " npar       = " << nparRad << ",\n";
+			ss << " nlpar      = " << nlparRad << ",\n";
+			ss << " nlparlambda= " << nlparLam << ",\n";
+			if(!parFile.empty()) ss << " parfile    = '" << parFile << "',\n";
 			ss << "\n";
 			ss << "\n";
 			ss << "!#################################################################\n";
