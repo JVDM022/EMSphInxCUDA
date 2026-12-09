@@ -157,7 +157,7 @@ def control_path():
 
 def target():
 	h = CONFIG["host"].strip()
-	u = CONFIG["user"].strip()
+	u = CONFIG["user"].strip().split("@")[0]  # "first.last@wsu.edu" -> "first.last"
 	return (u + "@" + h) if u else h
 
 
