@@ -96,7 +96,7 @@ def read_ang_header(path):
 	info = {}
 	keys = {
 		"x-star": "xstar", "y-star": "ystar", "z-star": "zstar",
-		"xstep": "xstep", "ystep": "ystep", "ncols_odd": "cols", "nrows": "rows", "grid": "grid",
+		"xstep": "xstep", "ystep": "ystep", "ncols_odd": "cols", "ncols_even": "cols_even", "nrows": "rows", "grid": "grid",
 		"workingdistance": "wd",
 	}
 	with open(path, "r", errors="replace") as f:
@@ -119,7 +119,7 @@ def read_ang_header(path):
 				info[k] = float(info[k])
 			except ValueError:
 				del info[k]
-	for k in ("cols", "rows"):
+	for k in ("cols", "cols_even", "rows"):
 		if k in info:
 			try:
 				info[k] = int(float(info[k]))
@@ -392,6 +392,11 @@ def build_namelist(p, rdir):
 		# numbers (read from the .ang by this app and shown to the user) rather than the .ang itself:
 		# IndexEBSD's .ang reader rejects headers it doesn't know and partial scans
 		add("scandims", "%d, %d, %s, %s" % (int(p["cols"]), int(p["rows"]), float(p["xstep"]), float(p.get("ystep") or p["xstep"])))
+		hexg = p.get("hexgrid")  # [NCOLS_ODD, NCOLS_EVEN]: hex scan, indexed as a square grid of the shorter rows
+		if hexg:
+			if int(p["cols"]) != min(int(hexg[0]), int(hexg[1])):
+				raise ValueError("for a hex grid scan the columns must be the shorter row length (%d)" % min(int(hexg[0]), int(hexg[1])))
+			add("hexgrid", "%d, %d" % (int(hexg[0]), int(hexg[1])))
 	elif p.get("angfile"):
 		add("scandims", nml_str(remote_name(p["angfile"])))
 	else:

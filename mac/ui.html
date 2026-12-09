@@ -352,6 +352,7 @@ async function inspect() {
 	try {
 		const r = await api("inspect", {patfile, angfile});
 		const info = [];
+		hexGrid = null;
 		const mark = (...ids) => ids.forEach((id) => { $(id).classList.add("fromfile"); $(id).title = "read from your file"; });
 		["patw", "path", "pcx", "pcy", "pcz", "thetac", "cols", "rows", "xstep", "ystep"].forEach((id) => { $(id).classList.remove("fromfile"); $(id).title = ""; });
 		if (r.angfile) $("angfile").value = r.angfile;
@@ -366,13 +367,20 @@ async function inspect() {
 			const a = r.ang;
 			if (a.xstar !== undefined) { $("pcx").value = a.xstar; $("pcy").value = a.ystar; $("pcz").value = a.zstar; $("vendor").value = "EDAX"; mark("pcx", "pcy", "pcz"); }
 			if (a.thetac !== undefined) { $("thetac").value = a.thetac; mark("thetac"); }
-			if (a.cols) { $("cols").value = a.cols; $("rows").value = a.rows; $("xstep").value = a.xstep; $("ystep").value = a.ystep ?? a.xstep; mark("cols", "rows", "xstep", "ystep"); }
-			info.push(`Scan: <b>${a.cols ?? "?"} × ${a.rows ?? "?"}</b> points, step <b>${a.xstep ?? "?"}</b> µm` + (a.grid && a.grid !== "SqrGrid" ? ` · <b style="color:var(--bad)">${esc(a.grid)} grid is not supported</b>` : ""));
+			hexGrid = (a.grid === "HexGrid" && a.cols && a.cols_even) ? [a.cols, a.cols_even] : null;
+			if (a.cols) { $("cols").value = hexGrid ? Math.min(...hexGrid) : a.cols; $("rows").value = a.rows; $("xstep").value = a.xstep; $("ystep").value = a.ystep ?? a.xstep; mark("cols", "rows", "xstep", "ystep"); }
+			if (hexGrid) {
+				info.push(`Scan: <b>hexagonal grid</b>, rows of <b>${hexGrid[0]}</b> and <b>${hexGrid[1]}</b> points, <b>${a.rows}</b> rows, step <b>${a.xstep}</b> µm (row spacing ${a.ystep} µm)`);
+				info.push(`Indexed as a square grid of <b>${Math.min(...hexGrid)} × ${a.rows}</b>: the extra point at the end of every other row is skipped (nearest-neighbour hex → square, as in OIM).`);
+			} else {
+				info.push(`Scan: <b>${a.cols ?? "?"} × ${a.rows ?? "?"}</b> points, step <b>${a.xstep ?? "?"}</b> µm` + (a.grid && a.grid !== "SqrGrid" ? ` · <b style="color:var(--bad)">${esc(a.grid)} grid is not supported</b>` : ""));
+			}
 			const g = [`pattern center from the .ang: x* ${a.xstar ?? "?"}, y* ${a.ystar ?? "?"}, z* ${a.zstar ?? "?"}`];
 			g.push(a.thetac !== undefined ? `camera tilt ${a.thetac}° from the .ang` : "camera tilt not in the .ang: <b>check it</b> (10° is a common EDAX value)");
 			if (a.sampletilt !== undefined) g.push(`sample tilt ${a.sampletilt}° (must match the master pattern, usually 70°)`);
 			$("geominfo").innerHTML = g.join(" · ");
-			if (r.pattern && r.pattern.count && a.cols && r.pattern.count < a.cols * a.rows) info.push(`<b style="color:var(--bad)">the pattern file has fewer patterns than scan points</b>`);
+			const need = hexGrid ? Math.floor(a.rows / 2) * (hexGrid[0] + hexGrid[1]) + (a.rows % 2) * hexGrid[0] : a.cols * a.rows;
+			if (r.pattern && r.pattern.count && a.cols && r.pattern.count < need) info.push(`<b style="color:var(--bad)">the pattern file has fewer patterns than scan points</b>`);
 		}
 		if (!r.ang) $("geominfo").innerHTML = "<b>No .ang found next to the patterns</b>: choose it above to fill in the pattern center and scan size.";
 		else $("geominfo").innerHTML = "Highlighted boxes were read from your files. " + $("geominfo").innerHTML;
@@ -382,6 +390,7 @@ async function inspect() {
 
 /* ---------- materials ---------- */
 let materials = [], selected = new Set();
+let hexGrid = null;  // [NCOLS_ODD, NCOLS_EVEN] of a hex grid scan
 async function loadMaterials(refresh) {
 	try {
 		const r = await api("materials", {refresh});
@@ -415,7 +424,7 @@ function form() {
 	return {
 		name: $("name").value, patfile: $("patfile").value, angfile: $("angfile").value, patdset: $("patdset").value,
 		patw: num("patw"), path: num("path"), pcx: num("pcx"), pcy: num("pcy"), pcz: num("pcz"), vendor: $("vendor").value,
-		thetac: num("thetac"), delta: num("delta"), cols: num("cols"), rows: num("rows"), xstep: num("xstep"), ystep: num("ystep"),
+		thetac: num("thetac"), delta: num("delta"), cols: num("cols"), rows: num("rows"), xstep: num("xstep"), ystep: num("ystep"), hexgrid: hexGrid,
 		masterfiles: [...selected], bw: num("bw"), average: $("average").value, avg_radius: num("avg_radius"), nlpar_lambda: num("nlpar_lambda"),
 		roi: $("roi").value, circmask: num("circmask"), nregions: num("nregions"), refine: $("refine").checked, normed: $("normed").checked,
 		gausbckg: $("gausbckg").checked, gpus: num("gpus"), cpus_per_gpu: num("cpus_per_gpu"), mem_gb: num("mem_gb"), hours: num("hours"),

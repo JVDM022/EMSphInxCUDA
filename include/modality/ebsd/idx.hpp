@@ -71,6 +71,7 @@ void writePng(uint8_t* im, const size_t w, const size_t h, const size_t samp, st
 #include "util/image.hpp"
 #include "xtal/orientation_map.hpp"
 #include "modality/ebsd/pattern.hpp"
+#include "modality/ebsd/hexgrid.hpp"
 #include "modality/ebsd/nml.hpp"
 #include "modality/ebsd/imprc.hpp"
 #include "modality/ebsd/detector.hpp"
@@ -269,7 +270,7 @@ namespace emsphinx {
 			}
 
 			//read patterns and sanity check number / size
-			pat = PatternFile::Read(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1]);
+			pat = OpenScanPatterns(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1], nml.hexGrid);//hex grid scans are read as a square grid
 			const size_t numScanPts = (size_t)nml.scanDims[0] * nml.scanDims[1];
 			if(pat->numPat() < numScanPts) throw std::runtime_error("not enough patterns for scan");
 			else if(pat->numPat() > numScanPts) {

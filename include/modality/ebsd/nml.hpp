@@ -43,6 +43,7 @@
 #include <stdexcept>
 #include <cstdlib>
 #include <fstream>
+#include <sstream>
 #if !defined(_WIN32)
 	#include <dirent.h>
 	#include <sys/stat.h>
@@ -53,6 +54,36 @@ namespace emsphinx {
 
 	namespace ebsd {
 		namespace detail {
+			//@brief      : read the grid of a TSL .ang header
+			//@param name : .ang file name
+			//@param hex  : location to write NCOLS_ODD, NCOLS_EVEN, NROWS
+			//@param steps: location to write XSTEP, YSTEP
+			//@return     : true for a hexagonal grid .ang (hex/steps written), false otherwise
+			inline bool readAngHexGrid(const std::string& name, int hex[3], double steps[2]) {
+				if(name.size() < 4 || (0 != name.compare(name.size() - 4, 4, ".ang") && 0 != name.compare(name.size() - 4, 4, ".ANG"))) return false;
+				std::ifstream is(name.c_str());
+				std::string line, key, val;
+				bool isHex = false;
+				int h[3] = {0, 0, 0};
+				double st[2] = {0, 0};
+				while(std::getline(is, line) && !line.empty() && '#' == line[0]) {
+					std::istringstream iss(line.substr(1));
+					if(!(iss >> key)) continue;
+					if     ("GRID:"       == key) {iss >> val; isHex = "HexGrid" == val;}
+					else if("NCOLS_ODD:"  == key) iss >> h[0];
+					else if("NCOLS_EVEN:" == key) iss >> h[1];
+					else if("NROWS:"      == key) iss >> h[2];
+					else if("XSTEP:"      == key) iss >> st[0];
+					else if("YSTEP:"      == key) iss >> st[1];
+				}
+				if(!isHex) return false;
+				if(h[0] < 1 || h[1] < 1 || h[2] < 1) throw std::runtime_error("hex grid .ang " + name + " is missing NCOLS_ODD / NCOLS_EVEN / NROWS");
+				std::copy(h, h + 3, hex);
+				steps[0] = st[0];
+				steps[1] = st[1];
+				return true;
+			}
+
 			//@brief  : check if a file exists and can be opened
 			inline bool fileExists(const std::string& f) {return !f.empty() && std::ifstream(f.c_str()).good();}
 
@@ -157,6 +188,7 @@ namespace emsphinx {
 
 			int32_t                  scanDims[2]    ;//scan width and height in pixels
 			double                   scanSteps[2]   ;//pixel width and height in microns
+			int                      hexGrid[3]     ;//NCOLS_ODD, NCOLS_EVEN, NROWS of a hexagonal grid scan (zeros for a square grid)
 			std::string              scanFile       ;//scan file to read dimensions from
 			std::string              scanError      ;//why reading scanFile failed (if it did)
 			std::string              scanName       ;//scan file to read pixel size from
@@ -186,7 +218,7 @@ namespace emsphinx {
 			void clearPctr() {ven = "EMsoft"; pctr[0] = pctr[1] = pctr[2] = NAN; thetac = delta = NAN;}
 
 			//@brief: clear the scan dimensions
-			void clearDims() {scanDims[0] = scanDims[1] = -1; scanSteps[0] = scanSteps[1] = NAN; scanFile = scanName = ""; roi.clear();}
+			void clearDims() {scanDims[0] = scanDims[1] = -1; scanSteps[0] = scanSteps[1] = NAN; hexGrid[0] = hexGrid[1] = hexGrid[2] = 0; scanFile = scanName = ""; roi.clear();}
 
 			//@brief: clear indexing parameters
 			void clearIdxPrm() {bw = -1; normed = false; refine = false; nThread = 0; batchSize = 0;}
@@ -297,6 +329,7 @@ namespace emsphinx {
 			scanDims[1]  = 256                       ;
 			scanSteps[0] = 1.0                       ;
 			scanSteps[1] = 1.0                       ;
+			hexGrid[0] = hexGrid[1] = hexGrid[2] = 0 ;
 			roi.clear();
 			bw           = 68                        ;
 			normed       = true                      ;
@@ -347,7 +380,10 @@ namespace emsphinx {
 				scanFile = ipath + nml.getString("scandims");
 				const bool h5Scn = H5::H5File::isHdf5(patFile);
 				if(h5Scn) scanName = nml.getString("scanname");
-				if(!readScanFile()) throw std::runtime_error("failed to read scan dimensions from " + scanFile + ": " + scanError
+				if(detail::readAngHexGrid(scanFile, hexGrid, scanSteps)) {//hex grid .ang: indexed as a square grid
+					scanDims[0] = std::min(hexGrid[0], hexGrid[1]);
+					scanDims[1] = hexGrid[2];
+				} else if(!readScanFile()) throw std::runtime_error("failed to read scan dimensions from " + scanFile + ": " + scanError
 					+ " (or give them as numbers: scandims = columns, rows, xstep, ystep)");
 				pctr[0] = pctr[1] = pctr[2] = thetac = NAN;
 			} else {
@@ -361,6 +397,21 @@ namespace emsphinx {
 				scanDims [1] = (uint32_t) dims[1];
 				scanSteps[0] = dims[2];
 				scanSteps[1] = dims.back();
+
+				//optional: hexagonal grid scan, hexgrid = NCOLS_ODD, NCOLS_EVEN (scandims = min of the two, NROWS, xstep, ystep)
+				std::vector<int> hg;
+				try {
+					hg = nml.getInts("hexgrid");
+				} catch (std::runtime_error& e) {
+					if(0 != std::string(e.what()).find("couldn't find")) throw;
+				}
+				if(!hg.empty()) {
+					if(2 != hg.size() || hg[0] < 1 || hg[1] < 1) throw std::runtime_error("hexgrid must be NCOLS_ODD, NCOLS_EVEN");
+					if(scanDims[0] != std::min(hg[0], hg[1])) throw std::runtime_error("with hexgrid, the scandims width must be the smaller of NCOLS_ODD and NCOLS_EVEN");
+					hexGrid[0] = hg[0];
+					hexGrid[1] = hg[1];
+					hexGrid[2] = scanDims[1];
+				}
 			}
 			roi.from_string(nml.getString("roimask"));
 
@@ -510,6 +561,10 @@ namespace emsphinx {
 			ss << "! x, y, sx, sy for an x by y scan with rectangular pixels of 'sx' by 'sy' microns\n";
 			ss << "! string to read dimensions from a scan file (*.ang, *.ctf, or *.h5)\n";
 			ss << " scandims   = " << scanDims[0] << ", " << scanDims[1] << ", " << scanSteps[0] << ", " << scanSteps[1] << ",\n";//fortran version can't be string
+			if(hexGrid[0] > 0) {
+				ss << "! hexagonal grid scan: NCOLS_ODD, NCOLS_EVEN (indexed as a square grid of the shorter rows)\n";
+				ss << " hexgrid    = " << hexGrid[0] << ", " << hexGrid[1] << ",\n";
+			}
 			ss << "\n";
 			if(!scanName.empty()) {
 				ss << "! h5 path of scan data folder if scandims is an h5 file (ignored otherwise)\n";

@@ -127,6 +127,22 @@ The NLPAR weights follow the published method: noise is estimated from each patt
 neighbor, distances are noise normalized, and the weight is `exp(-max(d, 0) / lambda^2)`. Results
 are close to, but not bit-for-bit the same as, other implementations such as PyEBSDIndex.
 
+## Hexagonal grid scans
+
+EDAX/TSL hex scans alternate rows of `NCOLS_ODD` and `NCOLS_EVEN` points. IndexEBSD indexes
+them as a square grid of the shorter row length: the extra point at the end of every other
+row is skipped. This is the usual nearest-neighbour hex-to-square conversion, as in OIM, and
+the y step is the hex row spacing. The output `.ang` is a square grid.
+
+There are two ways to set it up:
+
+- `scandims = 'scan.ang'`: a hex `.ang` is detected automatically.
+- Numbers: `scandims = <shorter row length>, NROWS, XSTEP, YSTEP` plus
+  `hexgrid = NCOLS_ODD, NCOLS_EVEN`. The Mac app writes this form.
+
+No converted copy of the pattern file is made. The patterns are remapped as they are read,
+including in the NPAR/NLPAR pre-pass.
+
 ## Regression testing
 
 `hpc/regress.sh` runs every check in one go and prints a PASS / FAIL / SKIP table. Run it on a GPU

@@ -45,6 +45,7 @@
 
 #include "modality/ebsd/idx.hpp"
 #include "modality/ebsd/nlpar.hpp"
+#include "modality/ebsd/hexgrid.hpp"
 
 #ifdef __linux__
 	#include <sched.h>
@@ -171,7 +172,7 @@ try {
 		}
 		out = nml.opath + out;
 		if(out == nml.patFile) throw std::runtime_error("averaged pattern file would overwrite the input patterns");
-		std::shared_ptr<emsphinx::ebsd::PatternFile> pat = emsphinx::ebsd::PatternFile::Read(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1]);
+		std::shared_ptr<emsphinx::ebsd::PatternFile> pat = emsphinx::ebsd::OpenScanPatterns(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1], nml.hexGrid);
 		std::vector<char> mask = nml.roi.buildMask(nml.scanDims[0], nml.scanDims[1]);
 		if(std::none_of(mask.begin(), mask.end(), [](char c){return c != 0;})) mask.clear();//no roi -> everything
 		Timer t;
@@ -179,6 +180,7 @@ try {
 		std::cout << "pattern averaging took " << t.poll() << " s\n";
 		nml.patFile = out;
 		nml.patName.clear();
+		nml.hexGrid[0] = nml.hexGrid[1] = nml.hexGrid[2] = 0;//the averaged file is already on the square grid
 	}
 
 	////////////////////////////////////////////////////////////////////////
