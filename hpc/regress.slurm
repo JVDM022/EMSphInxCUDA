@@ -19,7 +19,7 @@ set -uo pipefail
 SRC="${EMSPHINX_SRC:-$HOME/EMSphInx}"
 BUILD="${EMSPHINX_BUILD:-$SRC/build-cuda}"
 
-module load gcc/11.5 cuda/12.2.0 hdf5/1.10.2 2>/dev/null || echo "warning: module load failed, check names with module avail"
+module load ${EMSPHINX_MODULES:-gcc/11.5 cuda/12.2.0 hdf5/1.10.2} || echo "warning: module load failed, check names with module avail (or set EMSPHINX_MODULES)"
 export OMP_NUM_THREADS=1
 
 ARGS=("$BUILD")

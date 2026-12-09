@@ -1,0 +1,800 @@
+#!/usr/bin/env python3
+# EMSphInx Remote: a small Mac app to run EMSphInx indexing on an HPC cluster (e.g. WSU Kamiak) without the terminal.
+#
+# It runs a local web server (127.0.0.1 only, protected by a random token) and opens its window in the browser.
+# Everything on the cluster is done with the Mac's own ssh / scp, through one shared connection that you log in
+# to once (in a Terminal window, so Okta / opkssh / passwords / two factor prompts all work as usual).
+#
+# Only the Python 3 standard library is used. Run directly:  python3 emsphinx_remote.py
+# or build a double-clickable app with:                     ./make_app.sh
+#
+# For testing without a cluster, set the host to "local": commands then run on this computer
+# (sbatch / squeue / sacct must exist, e.g. real Slurm or test stubs).
+
+import argparse
+import datetime
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import urllib.parse
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+APP_NAME = "EMSphInx Remote"
+VERSION = "1.0"
+
+DEFAULTS = {
+	"host": "kamiak.wsu.edu",
+	"user": "",
+	"src": "~/EMSphInx",                    # EMSphInx checkout on the cluster
+	"build": "~/EMSphInx/build-cuda",       # build directory on the cluster
+	"workdir": "~/emsphinx-scans",          # where scans are uploaded and indexed
+	"modules": "gcc/11.5 cuda/12.2.0 hdf5/1.10.2",
+	"gpu_partition": "camas",
+	"cpu_partition": "kamiak",
+	"account": "",
+	"download_dir": "~/Downloads/EMSphInx",
+	"opk_provider": "kamiak",               # opkssh provider alias ("opkssh login kamiak"), empty to log in with plain ssh
+}
+
+
+def config_dir():
+	if sys.platform == "darwin":
+		d = os.path.expanduser("~/Library/Application Support/" + APP_NAME)
+	else:
+		d = os.path.expanduser("~/.config/emsphinx-remote")
+	os.makedirs(d, exist_ok=True)
+	return d
+
+
+def load_json(name, default):
+	try:
+		with open(os.path.join(config_dir(), name)) as f:
+			return json.load(f)
+	except (OSError, ValueError):
+		return default
+
+
+def save_json(name, data):
+	p = os.path.join(config_dir(), name)
+	tmp = p + ".tmp"
+	with open(tmp, "w") as f:
+		json.dump(data, f, indent=1)
+	os.replace(tmp, p)
+
+
+CONFIG = dict(DEFAULTS, **load_json("config.json", {}))
+CONFIG_LOCK = threading.Lock()
+JOBS = load_json("jobs.json", [])  # jobs submitted from this app (newest first)
+JOBS_LOCK = threading.Lock()
+
+
+def save_jobs():
+	with JOBS_LOCK:
+		save_json("jobs.json", JOBS)
+
+
+################################################################################
+#                                 file headers                                 #
+################################################################################
+
+def read_ang_header(path):
+	"""Scan information from a TSL/EDAX .ang header."""
+	info = {}
+	keys = {
+		"x-star": "xstar", "y-star": "ystar", "z-star": "zstar",
+		"xstep": "xstep", "ystep": "ystep", "ncols_odd": "cols", "nrows": "rows", "grid": "grid",
+		"workingdistance": "wd",
+	}
+	with open(path, "r", errors="replace") as f:
+		for line in f:
+			if not line.startswith("#"):
+				break
+			parts = line[1:].replace(":", " ").split()
+			if len(parts) < 2:
+				continue
+			k = parts[0].lower()
+			if k in keys:
+				info[keys[k]] = parts[1]
+			elif "elevation" in k:  # camera elevation angle (newer files)
+				info["thetac"] = parts[-1]
+			elif k in ("sampletiltangle", "sampletilt"):
+				info["sampletilt"] = parts[-1]
+	for k in ("xstar", "ystar", "zstar", "xstep", "ystep", "thetac", "wd", "sampletilt"):
+		if k in info:
+			try:
+				info[k] = float(info[k])
+			except ValueError:
+				del info[k]
+	for k in ("cols", "rows"):
+		if k in info:
+			try:
+				info[k] = int(float(info[k]))
+			except ValueError:
+				del info[k]
+	return info
+
+
+def read_pattern_header(path):
+	"""Pattern size / count from an EDAX .up1/.up2 file (other formats: size unknown here)."""
+	ext = os.path.splitext(path)[1].lower()
+	info = {"format": ext[1:]}
+	size = os.path.getsize(path)
+	if ext in (".up1", ".up2"):
+		with open(path, "rb") as f:
+			hdr = f.read(16)
+		if len(hdr) == 16:
+			ver, w, h, off = struct.unpack("<4i", hdr)
+			if 0 < w < 100000 and 0 < h < 100000 and 0 < off < size:
+				bpp = 1 if ext == ".up1" else 2
+				info.update({"width": w, "height": h, "count": (size - off) // (w * h * bpp)})
+	info["bytes"] = size
+	return info
+
+
+################################################################################
+#                                    remote                                    #
+################################################################################
+
+class RemoteError(RuntimeError):
+	pass
+
+
+def control_path():
+	# short path: unix sockets are limited to ~100 characters
+	return os.path.join(tempfile.gettempdir() if sys.platform != "darwin" else "/tmp", "emsphinx-remote-%C")
+
+
+def target():
+	h = CONFIG["host"].strip()
+	u = CONFIG["user"].strip()
+	return (u + "@" + h) if u else h
+
+
+def is_local():
+	return CONFIG["host"].strip() == "local"
+
+
+def ssh_base(batch=True):
+	opts = ["-o", "ControlMaster=auto", "-o", "ControlPath=" + control_path(), "-o", "ControlPersist=12h",
+			"-o", "ServerAliveInterval=60", "-o", "ConnectTimeout=15"]
+	if batch:
+		opts += ["-o", "BatchMode=yes"]
+	return opts
+
+
+def run_remote(cmd, timeout=120, check=True):
+	"""Run a bash command on the cluster (login shell, so modules / Slurm are on the PATH)."""
+	if is_local():
+		args = ["bash", "-lc", cmd]
+	else:
+		args = ["ssh"] + ssh_base() + [target(), "bash -lc " + shlex.quote(cmd)]
+	try:
+		p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+	except subprocess.TimeoutExpired:
+		raise RemoteError("timed out after %d s: %s" % (timeout, cmd[:80]))
+	if check and p.returncode != 0:
+		msg = (p.stderr.strip() or p.stdout.strip() or "exit code %d" % p.returncode)
+		if p.returncode == 255 and not is_local():
+			msg = "not connected to %s (click Log in on the Connection tab)\n%s" % (CONFIG["host"], msg)
+		raise RemoteError(msg)
+	return p.stdout
+
+
+def rpath(p):
+	"""Remote path for use inside a remote shell command ('~/x' -> "$HOME"/'x')."""
+	p = p.strip()
+	if p == "~":
+		return '"$HOME"'
+	if p.startswith("~/"):
+		return '"$HOME"/' + shlex.quote(p[2:])
+	return shlex.quote(p)
+
+
+def scp_path(p):
+	"""Remote path for scp (relative paths are relative to the home folder)."""
+	p = p.strip()
+	if p.startswith("~/"):
+		return p[2:]
+	return p
+
+
+def remote_home():
+	if not getattr(remote_home, "cache", None):
+		remote_home.cache = run_remote('echo "$HOME"').strip()
+	return remote_home.cache
+
+
+def abs_remote(p):
+	p = p.strip()
+	if p.startswith("~/"):
+		return remote_home().rstrip("/") + "/" + p[2:]
+	if p == "~":
+		return remote_home()
+	return p
+
+
+def upload(local, remote_dir):
+	"""Copy a local file into a remote folder, skipping it if a file of the same size is already there."""
+	name = os.path.basename(local)
+	size = os.path.getsize(local)
+	dest = remote_dir.rstrip("/") + "/" + name
+	have = run_remote("stat -c %%s %s 2>/dev/null || echo -1" % rpath(dest)).strip()
+	if have == str(size):
+		return "already uploaded"
+	if is_local():
+		shutil.copyfile(local, os.path.expanduser(dest))
+	else:
+		args = ["scp", "-q", "-p"] + ssh_base() + [local, target() + ":" + scp_path(dest)]
+		p = subprocess.run(args, capture_output=True, text=True)
+		if p.returncode != 0:
+			raise RemoteError("upload of %s failed: %s" % (name, p.stderr.strip()))
+	return "uploaded"
+
+
+def download(remote_file, local_dir):
+	os.makedirs(local_dir, exist_ok=True)
+	if is_local():
+		shutil.copy(os.path.expanduser(remote_file), local_dir)
+		return
+	args = ["scp", "-q", "-p"] + ssh_base() + [target() + ":" + scp_path(remote_file), local_dir + "/"]
+	p = subprocess.run(args, capture_output=True, text=True)
+	if p.returncode != 0:
+		raise RemoteError("download of %s failed: %s" % (remote_file, p.stderr.strip()))
+
+
+def write_remote_file(path, text):
+	if is_local():
+		with open(os.path.expanduser(path), "w") as f:
+			f.write(text)
+		return
+	args = ["ssh"] + ssh_base() + [target(), "cat > " + rpath(path)]
+	p = subprocess.run(args, input=text, capture_output=True, text=True, timeout=60)
+	if p.returncode != 0:
+		raise RemoteError("couldn't write %s: %s" % (path, p.stderr.strip()))
+
+
+def sbatch(args_str, env=None):
+	"""Submit a job, returns the job id."""
+	env_str = " ".join("%s=%s" % (k, shlex.quote(v)) for k, v in (env or {}).items())
+	out = run_remote((("export " + env_str + "; ") if env_str else "") + "sbatch --parsable " + args_str)
+	m = re.search(r"(\d+)", out.strip().splitlines()[-1] if out.strip() else "")
+	if not m:
+		raise RemoteError("sbatch didn't return a job id: " + out)
+	return m.group(1)
+
+
+def slurm_common(partition):
+	s = "--partition=" + shlex.quote(partition)
+	if CONFIG["account"].strip():
+		s += " --account=" + shlex.quote(CONFIG["account"].strip())
+	return s
+
+
+################################################################################
+#                                   namelist                                   #
+################################################################################
+
+def nml_str(v):
+	if "'" in v:
+		raise ValueError("quotes aren't allowed in names: " + v)
+	return "'" + v + "'"
+
+
+def nml_bool(v):
+	return ".TRUE." if v else ".FALSE."
+
+
+def build_namelist(p, rdir):
+	"""Namelist text for a job (every line starts with exactly one space, as IndexEBSD requires)."""
+	pat = os.path.basename(p["patfile"])
+	ent = []
+	add = lambda k, v: ent.append(" %-11s = %s" % (k, v))
+	add("ipath", nml_str(rdir + "/"))
+	add("patfile", nml_str(pat))
+	if p.get("patdset"):
+		add("patdset", nml_str(p["patdset"]))
+	add("masterfile", ", ".join(nml_str(m) for m in p["masterfiles"]))
+	add("patdims", "%d, %d" % (int(p["patw"]), int(p["path"])))
+	add("circmask", str(int(p.get("circmask", -1))))
+	add("gausbckg", nml_bool(p.get("gausbckg", False)))
+	add("nregions", str(int(p.get("nregions", 10))))
+	add("delta", repr(float(p.get("delta") or 59.2 * 640 / float(p["patw"]))))
+	add("pctr", "%s, %s, %s" % (float(p["pcx"]), float(p["pcy"]), float(p["pcz"])))
+	add("vendor", nml_str(p.get("vendor", "EDAX")))
+	add("thetac", repr(float(p.get("thetac", 10))))
+	if p.get("angfile"):
+		add("scandims", nml_str(os.path.basename(p["angfile"])))
+	else:
+		add("scandims", "%d, %d, %s, %s" % (int(p["cols"]), int(p["rows"]), float(p["xstep"]), float(p.get("ystep") or p["xstep"])))
+	roi = (p.get("roi") or "").strip()
+	if roi and not re.fullmatch(r"i?e?[0-9 ,]+", roi):
+		raise ValueError("region of interest must look like 'x0, y0, width, height'")
+	add("roimask", nml_str(roi))
+	add("bw", str(int(p.get("bw", 68))))
+	add("normed", nml_bool(p.get("normed", True)))
+	add("refine", nml_bool(p.get("refine", True)))
+	avg = p.get("average", "none")
+	add("npar", str(int(p.get("avg_radius", 1))) if avg == "npar" else "0")
+	add("nlpar", str(int(p.get("avg_radius", 3))) if avg == "nlpar" else "0")
+	add("nlparlambda", repr(float(p.get("nlpar_lambda", 0.7))))
+	add("nthread", "0")
+	add("batchsize", "0")
+	add("opath", nml_str(rdir + "/"))
+	add("datafile", nml_str(p["name"] + "_sphinx.h5"))
+	add("vendorfile", nml_str(p["name"] + "_sphinx.ang"))
+	add("ipfmap", nml_str(p["name"] + "_ipf.png"))
+	add("qualmap", nml_str(p["name"] + "_qual.png"))
+	return " &EMSphInx\n" + ",\n".join(ent) + "\n /\n"
+
+
+################################################################################
+#                                 background tasks                             #
+################################################################################
+
+TASKS = {}
+TASKS_LOCK = threading.Lock()
+
+
+def start_task(title, func):
+	tid = secrets.token_hex(4)
+	t = {"id": tid, "title": title, "status": "running", "log": [], "result": None, "started": time.time()}
+	with TASKS_LOCK:
+		TASKS[tid] = t
+
+	def log(msg):
+		t["log"].append(time.strftime("%H:%M:%S ") + msg)
+
+	def runner():
+		try:
+			t["result"] = func(log)
+			t["status"] = "done"
+		except Exception as e:  # report every failure to the UI
+			log("error: " + str(e))
+			t["status"] = "failed"
+	threading.Thread(target=runner, daemon=True).start()
+	return tid
+
+
+################################################################################
+#                                     actions                                  #
+################################################################################
+
+def act_status(_):
+	st = {"host": CONFIG["host"], "connected": False}
+	try:
+		out = run_remote(
+			'echo "user=$USER"; echo "home=$HOME"; '
+			'cd %s 2>/dev/null && echo "commit=$(git log --oneline -1 2>/dev/null)" ; '
+			'test -x %s/IndexEBSD && echo built=1 || echo built=0; '
+			'command -v sbatch > /dev/null && echo slurm=1 || echo slurm=0' % (rpath(CONFIG["src"]), rpath(CONFIG["build"])), timeout=30)
+		st["connected"] = True
+		for line in out.splitlines():
+			if "=" in line:
+				k, v = line.split("=", 1)
+				st[k] = v
+	except RemoteError as e:
+		st["error"] = str(e)
+	return st
+
+
+def find_opkssh():
+	"""opkssh binary (apps started from Finder have a minimal PATH, so look in the usual places too)."""
+	for d in os.environ.get("PATH", "").split(os.pathsep) + ["/usr/local/bin", "/opt/homebrew/bin", os.path.expanduser("~/bin"), os.path.expanduser("~/.local/bin")]:
+		f = os.path.join(d, "opkssh")
+		if d and os.path.isfile(f) and os.access(f, os.X_OK):
+			return f
+	return None
+
+
+def act_login(_):
+	if is_local():
+		return {"message": "local mode: no login needed"}
+	prov = CONFIG.get("opk_provider", "").strip()
+	opk = find_opkssh() if prov else None
+	if opk:
+		# Okta login in the browser (valid ~24 h), then open the shared ssh connection without any prompt
+		def work(log):
+			log("opening the Okta login page in your browser (%s login %s) ..." % (os.path.basename(opk), prov))
+			p = subprocess.run([opk, "login", prov], capture_output=True, text=True, timeout=600)
+			if p.returncode != 0:
+				raise RemoteError("opkssh login failed: " + (p.stderr.strip() or p.stdout.strip())[-800:])
+			log("Okta login done, connecting to " + CONFIG["host"])
+			subprocess.run(["ssh"] + ssh_base() + ["-O", "exit", target()], capture_output=True)  # drop an expired connection
+			remote_home.cache = None
+			run_remote("true", timeout=60)
+			log("connected")
+			return {"connected": True}
+		return {"task": start_task("Log in", work), "message": "Finish the Okta login in your browser."}
+	if prov and not opk:
+		note = "opkssh was not found (install it with WSU's install_opkssh_mac_or_linux.sh), falling back to a Terminal login.\n"
+	else:
+		note = ""
+	cmd = "ssh " + " ".join(shlex.quote(o) for o in ssh_base(batch=False)) + " -o ControlMaster=yes -N " + shlex.quote(target())
+	banner = "echo 'Log in to %s below. Keep this window open while you use EMSphInx Remote (it can be minimized).'; " % CONFIG["host"]
+	if sys.platform == "darwin":
+		script = banner + cmd
+		subprocess.run(["osascript", "-e", 'tell application "Terminal" to do script ' + json.dumps(script),
+						"-e", 'tell application "Terminal" to activate'], check=False)
+		return {"message": note + "A Terminal window opened. Log in there, then click Check connection."}
+	return {"message": note + "Run this in a terminal, log in, then click Check connection:\n" + cmd}
+
+
+def act_logout(_):
+	if not is_local():
+		subprocess.run(["ssh"] + ssh_base() + ["-O", "exit", target()], capture_output=True)
+	remote_home.cache = None
+	return {"message": "disconnected"}
+
+
+def act_config(p):
+	with CONFIG_LOCK:
+		if p.get("set"):
+			for k in DEFAULTS:
+				if k in p["set"]:
+					CONFIG[k] = str(p["set"][k]).strip()
+			save_json("config.json", CONFIG)
+			remote_home.cache = None
+	return dict(CONFIG)
+
+
+def act_choose(p):
+	"""Native file / folder picker (macOS)."""
+	kind = p.get("kind", "file")
+	prompt = p.get("prompt", "Choose a file")
+	if sys.platform != "darwin":
+		raise RuntimeError("the file picker needs macOS, type the path instead")
+	what = "choose folder" if kind == "folder" else "choose file"
+	r = subprocess.run(["osascript", "-e", 'POSIX path of (%s with prompt %s)' % (what, json.dumps(prompt))], capture_output=True, text=True)
+	if r.returncode != 0:
+		return {"path": ""}  # cancelled
+	return {"path": r.stdout.strip()}
+
+
+def act_inspect(p):
+	out = {}
+	pat = os.path.expanduser(p.get("patfile", "").strip())
+	ang = os.path.expanduser(p.get("angfile", "").strip())
+	if pat:
+		if not os.path.isfile(pat):
+			raise RuntimeError("pattern file not found: " + pat)
+		out["pattern"] = read_pattern_header(pat)
+		if not ang:
+			guess = os.path.splitext(pat)[0] + ".ang"
+			if os.path.isfile(guess):
+				ang = guess
+				out["angfile"] = guess
+	if ang:
+		if not os.path.isfile(ang):
+			raise RuntimeError(".ang file not found: " + ang)
+		out["ang"] = read_ang_header(ang)
+	return out
+
+
+def act_materials(p):
+	cache = load_json("materials.json", {})
+	if cache.get("list") and not p.get("refresh"):
+		return cache
+	out = run_remote("cd %s/SHTdatabase-master 2>/dev/null && find . -name '*.sht' | sort" % rpath(CONFIG["src"]), timeout=60)
+	items = []
+	for line in out.splitlines():
+		line = line.strip()
+		if not line:
+			continue
+		name = os.path.basename(line)
+		m = re.search(r"\{([^}]*)\}", name)
+		items.append({"file": name, "path": line[2:], "label": name[:-4], "kv": m.group(1) if m else ""})
+	cache = {"list": items, "time": time.time()}
+	save_json("materials.json", cache)
+	return cache
+
+
+def act_submit(p):
+	name = re.sub(r"[^A-Za-z0-9_.-]+", "_", p.get("name", "").strip()) or "scan"
+	pat = os.path.expanduser(p["patfile"].strip())
+	ang = os.path.expanduser((p.get("angfile") or "").strip())
+	if not os.path.isfile(pat):
+		raise RuntimeError("pattern file not found: " + pat)
+	if ang and not os.path.isfile(ang):
+		raise RuntimeError(".ang file not found: " + ang)
+	if not p.get("masterfiles"):
+		raise RuntimeError("choose at least one material (master pattern)")
+	p = dict(p, name=name, patfile=pat, angfile=ang)
+	stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+	rdir_rel = CONFIG["workdir"].rstrip("/") + "/" + name
+	gpus = max(1, int(p.get("gpus", 1)))
+	cpus = max(1, int(p.get("cpus_per_gpu", 20))) * gpus
+	hours = float(p.get("hours", 4))
+	mem = max(8, int(p.get("mem_gb", 64)))
+
+	def work(log):
+		rdir = abs_remote(rdir_rel)
+		log("creating " + rdir)
+		run_remote("mkdir -p %s" % rpath(rdir))
+		for f in [pat] + ([ang] if ang else []):
+			log("uploading %s (%.1f MB)" % (os.path.basename(f), os.path.getsize(f) / 1e6))
+			log(os.path.basename(f) + ": " + upload(f, rdir))
+		nml = build_namelist(p, rdir)
+		nml_name = name + ".nml"
+		write_remote_file(rdir + "/" + nml_name, nml)
+		log("wrote " + nml_name)
+		args = "%s --gres=gpu:%d --cpus-per-task=%d --mem=%dG --time=%s --job-name=%s --chdir=%s --output=%s %s %s" % (
+			slurm_common(CONFIG["gpu_partition"]), gpus, cpus, mem, slurm_time(hours), shlex.quote("emsphinx-" + name),
+			rpath(rdir), rpath(rdir + "/" + name + "-%j.log"), rpath(CONFIG["src"] + "/hpc/kamiak.slurm"), shlex.quote(nml_name))
+		jid = sbatch(args, {"EMSPHINX_EXE": abs_remote(CONFIG["build"]) + "/IndexEBSD", "EMSPHINX_MODULES": CONFIG["modules"]})
+		log("submitted job " + jid)
+		job = {"id": jid, "kind": "index", "name": name, "dir": rdir, "log": rdir + "/" + name + "-" + jid + ".log",
+			   "submitted": stamp, "host": CONFIG["host"], "outputs": [name + "_sphinx.ang", name + "_ipf.png", name + "_qual.png", name + "_sphinx.h5"],
+			   "settings": {k: p.get(k) for k in ("masterfiles", "bw", "refine", "normed", "average", "avg_radius", "nlpar_lambda", "roi", "gpus")}}
+		with JOBS_LOCK:
+			JOBS.insert(0, job)
+		save_jobs()
+		return {"job": jid}
+	return {"task": start_task("Submit " + name, work)}
+
+
+def slurm_time(hours):
+	m = max(1, int(round(hours * 60)))
+	return "%d:%02d:00" % (m // 60, m % 60)
+
+
+def act_maint(p):
+	what = p.get("what")
+	src = CONFIG["src"]
+	env = {"EMSPHINX_MODULES": CONFIG["modules"], "EMSPHINX_SRC": abs_remote(src), "EMSPHINX_BUILD": abs_remote(CONFIG["build"])}
+	logdir = abs_remote(CONFIG["workdir"]) + "/logs"
+	run_remote("mkdir -p %s" % rpath(logdir))
+	if what == "clone":
+		out = run_remote("test -d %s/.git && echo exists || git clone -b claude/great-goldberg-etnn26 https://github.com/jvdm022/emsphinxcuda.git %s 2>&1" % (rpath(src), rpath(src)), timeout=600)
+		return {"message": "EMSphInx is already on the cluster" if "exists" in out else out.strip()[-2000:]}
+	if what == "pull":
+		out = run_remote("cd %s && git pull --ff-only 2>&1 && git log --oneline -1" % rpath(src), timeout=300)
+		return {"message": out.strip()[-2000:]}
+	if what in ("build", "update_build"):
+		if what == "update_build":
+			env["EMSPHINX_PULL"] = "1"
+		args = "%s --chdir=%s --output=%s %s" % (slurm_common(CONFIG["cpu_partition"]), rpath(logdir), rpath(logdir + "/build-%j.log"), rpath(src + "/hpc/build.slurm"))
+		jid = sbatch(args, env)
+		job = {"id": jid, "kind": "build", "name": "build" + (" + update" if what == "update_build" else ""), "dir": logdir,
+			   "log": logdir + "/build-" + jid + ".log", "submitted": datetime.datetime.now().strftime("%Y%m%d-%H%M%S"), "host": CONFIG["host"], "outputs": []}
+	elif what == "regress":
+		args = "%s --chdir=%s --output=%s %s" % (slurm_common(CONFIG["gpu_partition"]), rpath(logdir), rpath(logdir + "/regress-%j.log"), rpath(src + "/hpc/regress.slurm"))
+		jid = sbatch(args, env)
+		job = {"id": jid, "kind": "regress", "name": "regression tests", "dir": logdir,
+			   "log": logdir + "/regress-" + jid + ".log", "submitted": datetime.datetime.now().strftime("%Y%m%d-%H%M%S"), "host": CONFIG["host"], "outputs": []}
+	else:
+		raise RuntimeError("unknown action " + str(what))
+	with JOBS_LOCK:
+		JOBS.insert(0, job)
+	save_jobs()
+	return {"job": jid}
+
+
+def act_jobs(_):
+	"""Job list with live Slurm states."""
+	with JOBS_LOCK:
+		jobs = [dict(j) for j in JOBS[:60]]
+	ids = [j["id"] for j in jobs if j.get("host") == CONFIG["host"]]
+	states = {}
+	if ids:
+		try:
+			out = run_remote("squeue -h -j %s -o '%%i|%%T|%%M|%%R' 2>/dev/null; sacct -n -P -X -j %s -o JobID,State,Elapsed 2>/dev/null" % (",".join(ids), ",".join(ids)), timeout=60, check=False)
+			for line in out.splitlines():
+				f = line.strip().split("|")
+				if len(f) >= 3 and f[0].isdigit():
+					st = states.setdefault(f[0], {})
+					if len(f) == 4:  # squeue (live) wins over sacct
+						st.update({"state": f[1], "elapsed": f[2], "reason": f[3], "live": True})
+					elif not st.get("live"):
+						st.update({"state": f[1].split()[0], "elapsed": f[2]})
+		except RemoteError as e:
+			return {"jobs": jobs, "error": str(e)}
+	for j in jobs:
+		j.update(states.get(j["id"], {}))
+	return {"jobs": jobs}
+
+
+def find_job(jid):
+	with JOBS_LOCK:
+		for j in JOBS:
+			if j["id"] == jid:
+				return j
+	raise RuntimeError("unknown job " + jid)
+
+
+def act_log(p):
+	j = find_job(p["id"])
+	out = run_remote("tail -n %d %s 2>/dev/null || echo '(no log yet - the job may still be waiting in the queue)'" % (int(p.get("lines", 200)), rpath(j["log"])), timeout=60)
+	return {"log": out}
+
+
+def act_cancel(p):
+	j = find_job(p["id"])
+	run_remote("scancel %s" % shlex.quote(j["id"]))
+	return {"message": "cancel requested for job " + j["id"]}
+
+
+def act_forget(p):
+	with JOBS_LOCK:
+		JOBS[:] = [j for j in JOBS if j["id"] != p["id"]]
+	save_jobs()
+	return {}
+
+
+def act_download(p):
+	j = find_job(p["id"])
+	dest = os.path.join(os.path.expanduser(CONFIG["download_dir"]), j["name"] + "-" + j["id"])
+
+	def work(log):
+		got = []
+		for f in j["outputs"] + [os.path.basename(j["log"])]:
+			try:
+				download(j["dir"] + "/" + f, dest)
+				got.append(f)
+				log("downloaded " + f)
+			except RemoteError as e:
+				log("skipped %s (%s)" % (f, str(e).splitlines()[0][:120]))
+		if not got:
+			raise RuntimeError("no result files found yet")
+		if sys.platform == "darwin":
+			subprocess.run(["open", dest])
+		return {"dir": dest, "files": got}
+	return {"task": start_task("Download " + j["name"], work)}
+
+
+def act_preview(p):
+	"""Fetch the IPF map of a job into the app cache (served at /image/<id>)."""
+	j = find_job(p["id"])
+	cache = os.path.join(config_dir(), "previews")
+	png = j["name"] + "_ipf.png"
+	download(j["dir"] + "/" + png, cache)
+	os.replace(os.path.join(cache, png), os.path.join(cache, j["id"] + ".png"))
+	return {"url": "/image/" + j["id"] + "?t=" + str(int(time.time()))}
+
+
+def act_task(p):
+	with TASKS_LOCK:
+		t = TASKS.get(p["id"])
+	if not t:
+		raise RuntimeError("unknown task")
+	return {k: t[k] for k in ("id", "title", "status", "log", "result")}
+
+
+def act_preview_nml(p):
+	p = dict(p, name=re.sub(r"[^A-Za-z0-9_.-]+", "_", p.get("name", "").strip()) or "scan")
+	return {"nml": build_namelist(p, (CONFIG["workdir"].rstrip("/") + "/" + p["name"]))}
+
+
+ACTIONS = {
+	"status": act_status, "login": act_login, "logout": act_logout, "config": act_config, "choose": act_choose,
+	"inspect": act_inspect, "materials": act_materials, "submit": act_submit, "maint": act_maint, "jobs": act_jobs,
+	"log": act_log, "cancel": act_cancel, "forget": act_forget, "download": act_download, "preview": act_preview,
+	"task": act_task, "nml": act_preview_nml,
+}
+
+################################################################################
+#                                  web server                                  #
+################################################################################
+
+TOKEN = secrets.token_urlsafe(24)
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class Handler(BaseHTTPRequestHandler):
+	server_version = "EMSphInxRemote/" + VERSION
+
+	def log_message(self, fmt, *args):  # quiet
+		pass
+
+	def send(self, code, body, ctype="application/json"):
+		if isinstance(body, str):
+			body = body.encode()
+		self.send_response(code)
+		self.send_header("Content-Type", ctype)
+		self.send_header("Content-Length", str(len(body)))
+		self.send_header("Cache-Control", "no-store")
+		self.send_header("X-Content-Type-Options", "nosniff")
+		self.send_header("Referrer-Policy", "no-referrer")
+		self.end_headers()
+		self.wfile.write(body)
+
+	def host_ok(self):
+		h = (self.headers.get("Host") or "").split(":")[0]
+		return h in ("127.0.0.1", "localhost")  # blocks DNS rebinding
+
+	def do_GET(self):
+		if not self.host_ok():
+			return self.send(403, "forbidden", "text/plain")
+		url = urllib.parse.urlparse(self.path)
+		q = urllib.parse.parse_qs(url.query)
+		if url.path == "/":
+			if q.get("token", [""])[0] != TOKEN:
+				return self.send(403, "Open EMSphInx Remote from its app icon (the address must contain the access token).", "text/plain")
+			with open(os.path.join(HERE, "ui.html"), encoding="utf-8") as f:
+				html = f.read().replace("__TOKEN__", TOKEN).replace("__VERSION__", VERSION)
+			return self.send(200, html, "text/html; charset=utf-8")
+		m = re.fullmatch(r"/image/(\d+)", url.path)
+		if m and q.get("token", [""])[0] == TOKEN:
+			f = os.path.join(config_dir(), "previews", m.group(1) + ".png")
+			if os.path.isfile(f):
+				with open(f, "rb") as fh:
+					return self.send(200, fh.read(), "image/png")
+		return self.send(404, "not found", "text/plain")
+
+	def do_POST(self):
+		if not self.host_ok() or self.headers.get("X-Token") != TOKEN:
+			return self.send(403, json.dumps({"error": "forbidden"}))
+		url = urllib.parse.urlparse(self.path)
+		m = re.fullmatch(r"/api/(\w+)", url.path)
+		if not m:
+			return self.send(404, json.dumps({"error": "not found"}))
+		n = int(self.headers.get("Content-Length") or 0)
+		try:
+			payload = json.loads(self.rfile.read(n) or b"{}")
+		except ValueError:
+			return self.send(400, json.dumps({"error": "bad json"}))
+		if m.group(1) == "quit":
+			self.send(200, json.dumps({"message": "bye"}))
+			threading.Thread(target=self.server.shutdown, daemon=True).start()
+			return
+		act = ACTIONS.get(m.group(1))
+		if not act:
+			return self.send(404, json.dumps({"error": "unknown action"}))
+		try:
+			return self.send(200, json.dumps(act(payload)))
+		except Exception as e:  # every error goes back to the UI as a message
+			if not isinstance(e, (RemoteError, RuntimeError, ValueError, KeyError)):
+				traceback.print_exc()
+			return self.send(200, json.dumps({"error": str(e)}))
+
+
+def main():
+	ap = argparse.ArgumentParser(description=APP_NAME)
+	ap.add_argument("--port", type=int, default=0, help="port (default: any free port)")
+	ap.add_argument("--no-browser", action="store_true", help="don't open the browser")
+	args = ap.parse_args()
+
+	# one instance: if a previous one is still running, just reopen its window
+	state = os.path.join(config_dir(), "running.json")
+	try:
+		with open(state) as f:
+			old = json.load(f)
+		import urllib.request
+		urllib.request.urlopen("http://127.0.0.1:%d/" % old["port"], timeout=1)
+	except Exception as e:
+		old = None if not hasattr(e, "code") else old  # HTTP 403 means it is alive
+	if old and not args.no_browser:
+		webbrowser.open(old["url"])
+		return
+
+	srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+	url = "http://127.0.0.1:%d/?token=%s" % (srv.server_address[1], TOKEN)
+	with open(state, "w") as f:
+		json.dump({"port": srv.server_address[1], "url": url, "pid": os.getpid()}, f)
+	os.chmod(state, 0o600)
+	print(APP_NAME, "running at", url, flush=True)
+	if not args.no_browser:
+		webbrowser.open(url)
+	try:
+		srv.serve_forever()
+	except KeyboardInterrupt:
+		pass
+	finally:
+		try:
+			os.remove(state)
+		except OSError:
+			pass
+
+
+if __name__ == "__main__":
+	main()

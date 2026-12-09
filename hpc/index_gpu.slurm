@@ -19,7 +19,7 @@ set -euo pipefail
 NML="${1:?usage: sbatch index_gpu.slurm scan.nml}"
 EXE="${EMSPHINX_EXE:-$HOME/EMSphInx/build-cuda/IndexEBSD}"
 
-module load cuda gcc fftw hdf5 2>/dev/null || echo "warning: module load failed, check names with module avail"
+module load ${EMSPHINX_MODULES:-gcc/11.5 cuda/12.2.0 hdf5/1.10.2} || echo "warning: module load failed, check names with module avail (or set EMSPHINX_MODULES)"
 
 export OMP_NUM_THREADS=1   # EMSphInx uses its own thread pool
 

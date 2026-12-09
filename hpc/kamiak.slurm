@@ -3,7 +3,7 @@
 # GPU jobs on camas have priority and are not preempted.
 #
 # submit from the folder holding your namelist:
-#   sbatch ~/EMSphInx/hpc/kamiak.slurm scan.nml
+#   sbatch ~/EMSphInx/hpc/kamiak.slurm scan.nml [IndexEBSD options, e.g. --nlpar]
 #
 # Before first use, on a login node, check partition and module names:
 #   sinfo -p camas -o "%P %N %G"       (the gres string, e.g. gpu:h100:4)
@@ -23,10 +23,11 @@ NML="${1:?usage: sbatch kamiak.slurm scan.nml}"
 EXE="${EMSPHINX_EXE:-$HOME/EMSphInx/build-cuda/IndexEBSD}"
 
 # use the same modules that were loaded for the build (names from 'module avail')
-module load cuda gcc fftw hdf5 2>/dev/null || echo "warning: module load failed, check module names"
+module load ${EMSPHINX_MODULES:-gcc/11.5 cuda/12.2.0 hdf5/1.10.2} || echo "warning: module load failed, check names with module avail (or set EMSPHINX_MODULES)"
 
 export OMP_NUM_THREADS=1
 echo "node: $(hostname), GPUs: ${CUDA_VISIBLE_DEVICES:-none}, CPUs: ${SLURM_CPUS_PER_TASK}"
 nvidia-smi -L || true
 
-srun --cpu-bind=cores "$EXE" --gpu --threads="${SLURM_CPUS_PER_TASK}" "$NML"
+shift
+srun --cpu-bind=cores "$EXE" --gpu --threads="${SLURM_CPUS_PER_TASK}" "$@" "$NML"   # extra arguments after the namelist are passed to IndexEBSD

@@ -46,6 +46,8 @@ This fork can run the cross correlation, peak search and refinement on NVIDIA GP
 
 See [hpc/README.md](hpc/README.md) for HPC build instructions, Slurm job scripts, tuning and memory requirements.
 
+To submit and download jobs from a Mac without the terminal, see [mac/README.md](mac/README.md) (the EMSphInx Remote app).
+
 ## Documentation
 
 Detailed documentation is available for the EMSphInxEBSD GUI program on [readthedocs](https://emsphinx.readthedocs.io/en/latest/). The functionality of the commandline programs is mostly equivlanet to the GUI and instruction are printed by running the program with no arguments.

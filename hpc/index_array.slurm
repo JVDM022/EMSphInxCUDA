@@ -21,7 +21,7 @@ EXE="${EMSPHINX_EXE:-$HOME/EMSphInx/build-cuda/IndexEBSD}"
 NML="$(sed -n "${SLURM_ARRAY_TASK_ID}p" "$LIST")"
 [[ -n "$NML" ]] || { echo "no entry ${SLURM_ARRAY_TASK_ID} in $LIST"; exit 1; }
 
-module load cuda gcc fftw hdf5 2>/dev/null || echo "warning: module load failed, check names with module avail"
+module load ${EMSPHINX_MODULES:-gcc/11.5 cuda/12.2.0 hdf5/1.10.2} || echo "warning: module load failed, check names with module avail (or set EMSPHINX_MODULES)"
 
 export OMP_NUM_THREADS=1
 echo "task ${SLURM_ARRAY_TASK_ID}: $NML on $(hostname) GPU ${CUDA_VISIBLE_DEVICES:-none}"

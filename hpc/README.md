@@ -5,6 +5,9 @@ SO(3) cross-correlation: one 3D FFT of size `slP^3` (slP ≈ 2·bandwidth) per p
 followed by peak finding and, optionally, Newton refinement. All of that now runs on the GPU. The
 CPU threads only do image processing and the forward spherical harmonic transform for each pattern.
 
+> Prefer clicking to typing? [mac/README.md](../mac/README.md) describes a Mac app that logs in, uploads,
+> submits, monitors and downloads jobs for you, and can install or update the build on the cluster.
+
 ## What runs where
 
 | Stage | Backend |
