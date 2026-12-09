@@ -13,6 +13,8 @@ DEST="${1:-$HOME/Applications}"
 APP="$DEST/EMSphInx Remote.app"
 
 mkdir -p "$DEST"
+# close a running copy before replacing it (otherwise macOS reports the old one as "not open anymore")
+pkill -f "EMSphInx Remote.app/Contents/Resources/emsphinx_remote.py" 2>/dev/null && sleep 1 || true
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$HERE/emsphinx_remote.py" "$HERE/ui.html" "$APP/Contents/Resources/"
@@ -33,6 +35,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>LSMinimumSystemVersion</key><string>11.0</string>
 	<key>NSHighResolutionCapable</key><true/>
+	<!-- the window is a browser page: no Dock icon for the background server -->
+	<key>LSUIElement</key><true/>
 </dict>
 </plist>
 PLIST
@@ -48,7 +52,11 @@ if [[ -z "$PY" ]]; then
 	osascript -e 'display alert "EMSphInx Remote needs Python 3" message "Open Terminal and run:  xcode-select --install   then start EMSphInx Remote again."'
 	exit 1
 fi
-exec "$PY" "$RES/emsphinx_remote.py" >> "$LOG" 2>&1
+# run the server in the background and return at once: it opens the page in the browser and keeps
+# running until "Quit app" (opening the app again just reopens the page)
+nohup "$PY" "$RES/emsphinx_remote.py" >> "$LOG" 2>&1 < /dev/null &
+disown
+exit 0
 LAUNCH
 chmod +x "$APP/Contents/MacOS/EMSphInx Remote"
 xattr -cr "$APP" 2>/dev/null || true
