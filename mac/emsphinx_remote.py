@@ -643,6 +643,10 @@ def slurm_time(hours):
 	return "%d:%02d:00" % (m // 60, m % 60)
 
 
+REPO_URL = "https://github.com/jvdm022/emsphinxcuda.git"
+BRANCH = "claude/great-goldberg-etnn26"
+
+
 def act_maint(p):
 	what = p.get("what")
 	src = CONFIG["src"]
@@ -650,14 +654,15 @@ def act_maint(p):
 	logdir = abs_remote(CONFIG["workdir"]) + "/logs"
 	run_remote("mkdir -p %s" % rpath(logdir))
 	if what == "clone":
-		out = run_remote("test -d %s/.git && echo exists || git clone -b claude/great-goldberg-etnn26 https://github.com/jvdm022/emsphinxcuda.git %s 2>&1" % (rpath(src), rpath(src)), timeout=600)
+		out = run_remote("test -d %s/.git && echo exists || git clone -b %s %s %s 2>&1" % (rpath(src), BRANCH, REPO_URL, rpath(src)), timeout=600)
 		return {"message": "EMSphInx is already on the cluster" if "exists" in out else out.strip()[-2000:]}
-	if what == "pull":
-		out = run_remote("cd %s && git pull --ff-only 2>&1 && git log --oneline -1" % rpath(src), timeout=300)
-		return {"message": out.strip()[-2000:]}
+	if what in ("pull", "update_build"):
+		# update on the login node (a job can't run a script that only the update brings)
+		out = run_remote("cd %s && git fetch origin %s 2>&1 && (git checkout -q %s 2>/dev/null || git checkout -q -b %s FETCH_HEAD) "
+						 "&& git merge --ff-only FETCH_HEAD 2>&1 && git log --oneline -1" % (rpath(src), BRANCH, BRANCH, BRANCH), timeout=300)
+		if what == "pull":
+			return {"message": out.strip()[-2000:]}
 	if what in ("build", "update_build"):
-		if what == "update_build":
-			env["EMSPHINX_PULL"] = "1"
 		args = "%s --chdir=%s --output=%s %s" % (slurm_common(CONFIG["cpu_partition"]), rpath(logdir), rpath(logdir + "/build-%j.log"), rpath(src + "/hpc/build.slurm"))
 		jid = sbatch(args, env)
 		job = {"id": jid, "kind": "build", "name": "build" + (" + update" if what == "update_build" else ""), "dir": logdir,
