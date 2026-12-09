@@ -206,7 +206,7 @@
 <!-- ============================== maintenance ============================== -->
 <div id="tab-maint" class="hidden">
 	<h2>Install &amp; update</h2>
-	<p class="lead">Builds run as a job on a CPU node; the tests run on a GPU node. Follow them on the Jobs page.</p>
+	<p class="lead">Builds and tests run as short jobs on a GPU node (Kamiak only offers the CUDA modules there). Follow them on the Jobs page.</p>
 	<section class="card">
 		<h3>EMSphInx on the cluster</h3>
 		<div class="info" id="maintinfo">Check the connection first.</div>
@@ -243,7 +243,6 @@
 			<label class="f">Scan folder on the cluster<input type="text" data-cfg="workdir"></label>
 			<label class="f">Modules to load<input type="text" data-cfg="modules"></label>
 			<label class="f">GPU partition<input type="text" data-cfg="gpu_partition"></label>
-			<label class="f">CPU partition (builds)<input type="text" data-cfg="cpu_partition"></label>
 			<label class="f">Slurm account <span class="hint">only if your cluster needs one</span><input type="text" data-cfg="account"></label>
 			<label class="f">Download results to (this Mac)<input type="text" data-cfg="download_dir"></label>
 			<label class="f">opkssh provider <span class="hint">"kamiak" for WSU; empty for plain ssh login</span><input type="text" data-cfg="opk_provider"></label>

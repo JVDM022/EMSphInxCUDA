@@ -663,7 +663,8 @@ def act_maint(p):
 		if what == "pull":
 			return {"message": out.strip()[-2000:]}
 	if what in ("build", "update_build"):
-		args = "%s --chdir=%s --output=%s %s" % (slurm_common(CONFIG["cpu_partition"]), rpath(logdir), rpath(logdir + "/build-%j.log"), rpath(src + "/hpc/build.slurm"))
+		# on the GPU partition: Kamiak's CUDA modules only load on the GPU nodes
+		args = "%s --gres=gpu:1 --chdir=%s --output=%s %s" % (slurm_common(CONFIG["gpu_partition"]), rpath(logdir), rpath(logdir + "/build-%j.log"), rpath(src + "/hpc/build.slurm"))
 		jid = sbatch(args, env)
 		job = {"id": jid, "kind": "build", "name": "build" + (" + update" if what == "update_build" else ""), "dir": logdir,
 			   "log": logdir + "/build-" + jid + ".log", "submitted": datetime.datetime.now().strftime("%Y%m%d-%H%M%S"), "host": CONFIG["host"], "outputs": []}
