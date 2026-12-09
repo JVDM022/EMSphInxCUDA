@@ -158,6 +158,7 @@ namespace emsphinx {
 			int32_t                  scanDims[2]    ;//scan width and height in pixels
 			double                   scanSteps[2]   ;//pixel width and height in microns
 			std::string              scanFile       ;//scan file to read dimensions from
+			std::string              scanError      ;//why reading scanFile failed (if it did)
 			std::string              scanName       ;//scan file to read pixel size from
 			RoiSelection             roi            ;//indexing region of interest
 
@@ -340,13 +341,16 @@ namespace emsphinx {
 			for(std::string& str : masterFiles) str = detail::findMaster(ipath, str);//ipath, then the SHT database (EMSPHINX_SHT_DB)
 
 			//parse scan dimensions (before pattern center since this will overwrite values)
-			try{
-				scanFile = ipath + nml.getString("scandims");//try to get scan dims as a file name
+			bool scanIsFile = true;
+			try {nml.getString("scandims");} catch (std::runtime_error&) {scanIsFile = false;}
+			if(scanIsFile) {//scan dims from a file name
+				scanFile = ipath + nml.getString("scandims");
 				const bool h5Scn = H5::H5File::isHdf5(patFile);
 				if(h5Scn) scanName = nml.getString("scanname");
-				if(!readScanFile()) throw std::runtime_error("failed to read scan dimensions from " + scanFile);
+				if(!readScanFile()) throw std::runtime_error("failed to read scan dimensions from " + scanFile + ": " + scanError
+					+ " (or give them as numbers: scandims = columns, rows, xstep, ystep)");
 				pctr[0] = pctr[1] = pctr[2] = thetac = NAN;
-			} catch (std::runtime_error&) {
+			} else {
 				//if we didn't get a file name check for scan dimensions
 				std::vector<double> dims = nml.getDoubles("scandims");
 				if(3 != dims.size() && 4 != dims.size()) throw std::runtime_error("expected a filename or dimensions + resolution for 'scandims' in namelist");
@@ -673,9 +677,12 @@ namespace emsphinx {
 				scanSteps[0] = om      .xStep ;
 				scanSteps[1] = om      .yStep ;
 				return true;
+			} catch (std::exception& e) {
+				scanError = e.what();
 			} catch (...) {
+				scanError = "unknown error";
 			}
-			
+
 			//if we made it to here we were unable to parse the values of interest
 			pctr[0]         =  0      ;//x pattern center (emsoft)
 			pctr[1]         =  0      ;//y pattern center (emsoft)

@@ -353,7 +353,7 @@ async function inspect() {
 		const r = await api("inspect", {patfile, angfile});
 		const info = [];
 		const mark = (...ids) => ids.forEach((id) => { $(id).classList.add("fromfile"); $(id).title = "read from your file"; });
-		["patw", "path", "pcx", "pcy", "pcz", "thetac"].forEach((id) => { $(id).classList.remove("fromfile"); $(id).title = ""; });
+		["patw", "path", "pcx", "pcy", "pcz", "thetac", "cols", "rows", "xstep", "ystep"].forEach((id) => { $(id).classList.remove("fromfile"); $(id).title = ""; });
 		if (r.angfile) $("angfile").value = r.angfile;
 		if (r.pattern) {
 			const p = r.pattern;
@@ -366,7 +366,7 @@ async function inspect() {
 			const a = r.ang;
 			if (a.xstar !== undefined) { $("pcx").value = a.xstar; $("pcy").value = a.ystar; $("pcz").value = a.zstar; $("vendor").value = "EDAX"; mark("pcx", "pcy", "pcz"); }
 			if (a.thetac !== undefined) { $("thetac").value = a.thetac; mark("thetac"); }
-			if (a.cols) { $("cols").value = a.cols; $("rows").value = a.rows; $("xstep").value = a.xstep; $("ystep").value = a.ystep ?? a.xstep; }
+			if (a.cols) { $("cols").value = a.cols; $("rows").value = a.rows; $("xstep").value = a.xstep; $("ystep").value = a.ystep ?? a.xstep; mark("cols", "rows", "xstep", "ystep"); }
 			info.push(`Scan: <b>${a.cols ?? "?"} × ${a.rows ?? "?"}</b> points, step <b>${a.xstep ?? "?"}</b> µm` + (a.grid && a.grid !== "SqrGrid" ? ` · <b style="color:var(--bad)">${esc(a.grid)} grid is not supported</b>` : ""));
 			const g = [`pattern center from the .ang: x* ${a.xstar ?? "?"}, y* ${a.ystar ?? "?"}, z* ${a.zstar ?? "?"}`];
 			g.push(a.thetac !== undefined ? `camera tilt ${a.thetac}° from the .ang` : "camera tilt not in the .ang: <b>check it</b> (10° is a common EDAX value)");
@@ -376,7 +376,6 @@ async function inspect() {
 		}
 		if (!r.ang) $("geominfo").innerHTML = "<b>No .ang found next to the patterns</b>: choose it above to fill in the pattern center and scan size.";
 		else $("geominfo").innerHTML = "Highlighted boxes were read from your files. " + $("geominfo").innerHTML;
-		$("manualscan").classList.toggle("hidden", !!$("angfile").value.trim());
 		$("fileinfo").innerHTML = info.join("<br>");
 	} catch (e) { toast(e.message, true); }
 }

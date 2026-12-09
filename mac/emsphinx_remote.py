@@ -388,10 +388,14 @@ def build_namelist(p, rdir):
 	add("pctr", "%s, %s, %s" % (float(p["pcx"]), float(p["pcy"]), float(p["pcz"])))
 	add("vendor", nml_str(p.get("vendor", "EDAX")))
 	add("thetac", repr(float(p.get("thetac", 10))))
-	if p.get("angfile"):
+	if p.get("cols") and p.get("rows") and p.get("xstep"):
+		# numbers (read from the .ang by this app and shown to the user) rather than the .ang itself:
+		# IndexEBSD's .ang reader rejects headers it doesn't know and partial scans
+		add("scandims", "%d, %d, %s, %s" % (int(p["cols"]), int(p["rows"]), float(p["xstep"]), float(p.get("ystep") or p["xstep"])))
+	elif p.get("angfile"):
 		add("scandims", nml_str(remote_name(p["angfile"])))
 	else:
-		add("scandims", "%d, %d, %s, %s" % (int(p["cols"]), int(p["rows"]), float(p["xstep"]), float(p.get("ystep") or p["xstep"])))
+		raise ValueError("enter the scan size (columns, rows, step) or choose the .ang file")
 	roi = (p.get("roi") or "").strip()
 	if roi and not re.fullmatch(r"i?e?[0-9 ,]+", roi):
 		raise ValueError("region of interest must look like 'x0, y0, width, height'")
