@@ -186,7 +186,13 @@ def run_remote(cmd, timeout=120, check=True):
 	if check and p.returncode != 0:
 		msg = (p.stderr.strip() or p.stdout.strip() or "exit code %d" % p.returncode)
 		if p.returncode == 255 and not is_local():
-			msg = "not connected to %s (click Log in on the Connection tab)\n%s" % (CONFIG["host"], msg)
+			if "Permission denied" in msg:
+				user = CONFIG.get("user", "").strip()
+				msg = ("%s refused the login for user '%s'. %s\n%s" % (CONFIG["host"], user or os.environ.get("USER", "?"),
+					"Is that your cluster user name? Enter it in User name on the Connection tab, Save settings, then Log in again."
+					if not user else "Check the user name on the Connection tab, then Log in again (an expired Okta login also causes this).", msg))
+			else:
+				msg = "not connected to %s (click Log in on the Connection tab)\n%s" % (CONFIG["host"], msg)
 		raise RemoteError(msg)
 	return p.stdout
 
