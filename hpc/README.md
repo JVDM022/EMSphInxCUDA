@@ -133,10 +133,14 @@ are close to, but not bit-for-bit the same as, other implementations such as PyE
 
 ## Hexagonal grid scans
 
-EDAX/TSL hex scans alternate rows of `NCOLS_ODD` and `NCOLS_EVEN` points. IndexEBSD indexes
-them as a square grid of the shorter row length: the extra point at the end of every other
-row is skipped. This is the usual nearest-neighbour hex-to-square conversion, as in OIM, and
-the y step is the hex row spacing. The output `.ang` is a square grid.
+EDAX/TSL hex scans alternate rows of `NCOLS_ODD` and `NCOLS_EVEN` points. EDAX `.up1`/`.up2`
+files store such a scan as a uniform raster: every row holds the shorter row length of
+patterns (`NROWS x min(NCOLS_ODD, NCOLS_EVEN)` patterns in all). IndexEBSD indexes it as that
+square grid, with the y step equal to the hex row spacing. The output `.ang` is a square grid.
+
+The pattern count picks the layout. Files that keep every hex point (rows alternating between
+the two lengths) or pad every row to the longer length are also read; the extra point of each
+long row is skipped.
 
 There are two ways to set it up:
 

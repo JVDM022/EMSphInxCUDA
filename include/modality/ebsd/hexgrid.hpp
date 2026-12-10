@@ -20,6 +20,31 @@ namespace emsphinx {
 		//@param rows: NROWS
 		inline size_t HexGridPoints(const size_t odd, const size_t even, const size_t rows) {return (rows / 2) * (odd + even) + (rows % 2) * odd;}
 
+		//@brief: how the patterns of a hex grid scan are laid out in the pattern file
+		//@note : EDAX/TSL .up1/.up2 files store a hex scan as a uniform raster: every row holds
+		//        min(NCOLS_ODD, NCOLS_EVEN) patterns (the extra point of each long row has no pattern).
+		//        Other writers keep every point (rows alternate between NCOLS_ODD and NCOLS_EVEN) or pad
+		//        every row to the long row length.
+		enum class HexLayout {
+			Uniform,//every row holds min(odd, even) patterns: already a square grid (EDAX)
+			Padded ,//every row holds max(odd, even) patterns: drop the last pattern of each row
+			Packed ,//rows alternate between odd and even patterns: drop the extra point of each long row
+		};
+
+		//@brief     : layout of the patterns of a hex grid scan
+		//@param num : patterns in the file
+		//@param odd : NCOLS_ODD
+		//@param even: NCOLS_EVEN
+		//@param rows: NROWS
+		//@return    : the layout whose size matches the file (Uniform when none matches exactly, e.g. a scan stopped early)
+		inline HexLayout HexFileLayout(const size_t num, const size_t odd, const size_t even, const size_t rows) {
+			const size_t lo = std::min(odd, even), hi = std::max(odd, even);
+			if(num == lo * rows) return HexLayout::Uniform;
+			if(num == HexGridPoints(odd, even, rows)) return HexLayout::Packed;
+			if(num == hi * rows) return HexLayout::Padded;
+			return HexLayout::Uniform;
+		}
+
 		//@brief     : number of complete scan rows a pattern file holds (scans that were stopped early)
 		//@param num : patterns in the file
 		//@param w   : scan width (square grid)
@@ -28,9 +53,14 @@ namespace emsphinx {
 		//@return    : rows that are complete (rows if the file holds them all)
 		inline size_t CompleteScanRows(const size_t num, const size_t w, const size_t rows, const int hex[3]) {
 			if(hex[0] > 0) {
-				size_t r = rows;
-				while(r > 0 && HexGridPoints(hex[0], hex[1], r) > num) --r;
-				return r;
+				switch(HexFileLayout(num, hex[0], hex[1], rows)) {
+					case HexLayout::Packed: return rows;
+					case HexLayout::Padded: return rows;
+					case HexLayout::Uniform: {
+						const size_t lo = std::min(hex[0], hex[1]);
+						return std::min(rows, num / lo);
+					}
+				}
 			}
 			return w > 0 ? std::min(rows, num / w) : rows;
 		}
@@ -129,6 +159,21 @@ namespace emsphinx {
 				}
 		};
 
+		//@brief: rows stored with a fixed stride, keep the first w patterns of each row
+		class StridedPatternFile : public RemappedPatternFile {
+			size_t strd;//patterns per row in the file
+			size_t sqW ;//patterns kept per row
+			size_t nRow;//number of rows
+			public:
+				StridedPatternFile(std::shared_ptr<PatternFile> pat, const size_t stride, const size_t w, const size_t rows) :
+					RemappedPatternFile(pat, w * rows), strd(stride), sqW(w), nRow(rows) {}
+				int64_t mapIndex(const size_t fi) const {
+					const size_t row = fi / strd, col = fi % strd;
+					if(row >= nRow || col >= sqW) return -1;
+					return (int64_t)(row * sqW + col);
+				}
+		};
+
 		//@brief     : open the patterns of a scan, as a square grid
 		//@param name: pattern file
 		//@param aux : dataset name (hdf5)
@@ -143,9 +188,15 @@ namespace emsphinx {
 				if(pts > 0 && pat->numPat() > pts) return std::make_shared<FirstPatternsFile>(pat, pts);
 				return pat;
 			}
-			std::shared_ptr<HexGridPatternFile> h = std::make_shared<HexGridPatternFile>(pat, hex[0], hex[1], hex[2]);
-			if(pat->numPat() < h->hexPoints()) throw std::runtime_error("the pattern file has " + std::to_string(pat->numPat()) + " patterns but the hex grid scan has " + std::to_string(h->hexPoints()) + " points");
-			return h;
+			const size_t lo = std::min(hex[0], hex[1]), hi = std::max(hex[0], hex[1]);
+			switch(HexFileLayout(pat->numPat(), hex[0], hex[1], hex[2])) {
+				case HexLayout::Packed: return std::make_shared<HexGridPatternFile>(pat, hex[0], hex[1], hex[2]);
+				case HexLayout::Padded: return std::make_shared<StridedPatternFile>(pat, hi, lo, hex[2]);
+				case HexLayout::Uniform: break;
+			}
+			if(pat->numPat() < lo * (size_t)hex[2]) throw std::runtime_error("the pattern file has " + std::to_string(pat->numPat()) + " patterns but the hex grid scan needs " + std::to_string(lo * (size_t)hex[2]) + " (" + std::to_string(hex[2]) + " rows of " + std::to_string(lo) + ")");
+			if(pat->numPat() > lo * (size_t)hex[2]) return std::make_shared<FirstPatternsFile>(pat, lo * (size_t)hex[2]);
+			return pat;//already a square grid
 		}
 
 	}//ebsd

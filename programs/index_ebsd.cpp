@@ -158,9 +158,14 @@ try {
 	//a scan stopped early has fewer patterns than its header promises: index the complete rows
 	{
 		std::shared_ptr<emsphinx::ebsd::PatternFile> pat = emsphinx::ebsd::PatternFile::Read(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1]);
+		//EDAX stores a hex grid scan as a uniform raster of the shorter row length: that is already the square grid
+		if(nml.hexGrid[0] > 0 && emsphinx::ebsd::HexLayout::Uniform == emsphinx::ebsd::HexFileLayout(pat->numPat(), nml.hexGrid[0], nml.hexGrid[1], nml.hexGrid[2])) {
+			std::cout << "hex grid scan: the pattern file holds " << nml.scanDims[0] << " patterns per row, read as a " << nml.scanDims[0] << " x " << nml.scanDims[1] << " square grid\n";
+			nml.hexGrid[0] = nml.hexGrid[1] = nml.hexGrid[2] = 0;
+		}
 		const size_t rows = emsphinx::ebsd::CompleteScanRows(pat->numPat(), nml.scanDims[0], nml.scanDims[1], nml.hexGrid);
 		if(rows < (size_t)nml.scanDims[1]) {
-			const size_t need = nml.hexGrid[0] > 0 ? emsphinx::ebsd::HexGridPoints(nml.hexGrid[0], nml.hexGrid[1], nml.scanDims[1]) : (size_t)nml.scanDims[0] * nml.scanDims[1];
+			const size_t need = (size_t)nml.scanDims[0] * nml.scanDims[1];//hex scans: EDAX stores min(NCOLS_ODD, NCOLS_EVEN) patterns per row
 			if(0 == rows) throw std::runtime_error("the pattern file has " + std::to_string(pat->numPat()) + " patterns: not even one complete scan row");
 			std::cout << "\n * * * * * * warning: the pattern file has " << pat->numPat() << " patterns but the scan has " << need << " points (" << need - pat->numPat()
 			          << " missing, the scan was probably stopped early): indexing the first " << rows << " of " << nml.scanDims[1] << " rows * * * * * * \n" << std::endl;
