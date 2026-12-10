@@ -53,7 +53,24 @@ Everything on the cluster happens over ordinary `ssh`/`scp`. The app is a local 
    - Watch the status.
    - **Open** a job to see its log or IPF map, or to download the results. Downloads go to `~/Downloads/EMSphInx/<job>-<id>/`.
 
-Files are uploaded to `~/emsphinx-scans/<job name>/` on Kamiak. Re-submitting with the same name skips files that are already there.
+Where files go on Kamiak:
+
+- **Uploads** (patterns and `.ang`) go to a scratch workspace, which the app creates with Kamiak's
+  `mkworkspace` and reuses for about 12 days. Kamiak deletes workspaces after 2 weeks, so the large
+  pattern files don't count against your home quota.
+- **Results** (`.ang`, `.h5`, maps), logs and namelists go to `~/emsphinx-scans/<job name>/` in your
+  home folder, and they stay there.
+
+Re-submitting with the same name skips files that are already in the workspace. Files uploaded
+to `~/emsphinx-scans` by older versions of the app are moved to scratch instead of being uploaded
+again. They're copied instead while a queued or running job still uses them. After a workspace
+expires, the next submit uploads the patterns again.
+
+Change these on the Connection tab:
+
+- **Scratch for uploads:** a folder of your own, for example lab storage, or `none` to keep
+  everything in the results folder.
+- **Results folder.**
 
 ## Settings and files
 

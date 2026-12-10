@@ -42,7 +42,8 @@ DEFAULTS = {
 	"user": "",
 	"src": "~/EMSphInx",                    # EMSphInx checkout on the cluster
 	"build": "~/EMSphInx/build-cuda",       # build directory on the cluster
-	"workdir": "~/emsphinx-scans",          # where scans are uploaded and indexed
+	"workdir": "~/emsphinx-scans",          # results, logs and namelists (one folder per job)
+	"scratch": "auto",                      # uploads: "auto" = a Kamiak scratch workspace (mkworkspace), a folder, or "none" (= workdir)
 	"modules": "gcc/11.5 cuda/12.2.0 hdf5/1.10.2",
 	"gpu_partition": "camas",
 	"cpu_partition": "kamiak",
@@ -278,11 +279,17 @@ def remote_name(local):
 	return re.sub(r"[^A-Za-z0-9_.+-]+", "_", os.path.basename(local))
 
 
+def busy_dirs():
+	"""Working folders of your queued and running jobs."""
+	out = run_remote("squeue -h -u \"$USER\" -t PENDING,RUNNING,CONFIGURING -o %Z 2>/dev/null", check=False)
+	return {l.strip().rstrip("/") for l in out.splitlines() if l.strip()}
+
+
 def fmt_bytes(n):
 	return "%.1f GB" % (n / 1e9) if n >= 1e9 else "%.0f MB" % (n / 1e6)
 
 
-def upload(local, remote_dir, log=None):
+def upload(local, remote_dir, log=None, move_from=()):
 	"""Copy a local file into a remote folder.
 
 	The file is streamed through the shared ssh connection, so progress can be shown, and an
@@ -295,6 +302,17 @@ def upload(local, remote_dir, log=None):
 	have = int(have) if have.lstrip("-").isdigit() else -1
 	if have == size:
 		return "already uploaded"
+	for d, how in move_from:  # already on the cluster elsewhere (e.g. uploaded to the home folder before)
+		other = d.rstrip("/") + "/" + name
+		if other == dest:
+			continue
+		if run_remote("stat -c %%s %s 2>/dev/null || echo -1" % rpath(other)).strip() == str(size):
+			if how == "mv" and d.rstrip("/") in busy_dirs():
+				how = "cp"  # a queued or running job still reads it there
+			if log:
+				log("%s: already on the cluster in %s, %s it (no upload)" % (name, d, "moving" if how == "mv" else "copying"))
+			run_remote("%s %s %s" % ("mv -f" if how == "mv" else "cp -p", rpath(other), q), timeout=7200)
+			return "moved on the cluster" if how == "mv" else "copied on the cluster"
 	if is_local():
 		shutil.copyfile(local, os.path.expanduser(dest))
 		return "uploaded"
@@ -411,12 +429,12 @@ def nml_bool(v):
 	return ".TRUE." if v else ".FALSE."
 
 
-def build_namelist(p, rdir):
+def build_namelist(p, rdir, idir=None):
 	"""Namelist text for a job (every line starts with exactly one space, as IndexEBSD requires)."""
 	pat = remote_name(p["patfile"])
 	ent = []
 	add = lambda k, v: ent.append(" %-11s = %s" % (k, v))
-	add("ipath", nml_str(rdir + "/"))
+	add("ipath", nml_str((idir or rdir) + "/"))  # uploaded patterns (scratch)
 	add("patfile", nml_str(pat))
 	if p.get("patdset"):
 		add("patdset", nml_str(p["patdset"]))
@@ -455,7 +473,7 @@ def build_namelist(p, rdir):
 	add("nlparlambda", repr(float(p.get("nlpar_lambda", 0.7))))
 	add("nthread", "0")
 	add("batchsize", "0")
-	add("opath", nml_str(rdir + "/"))
+	add("opath", nml_str(rdir + "/"))  # results (home)
 	add("datafile", nml_str(p["name"] + "_sphinx.h5"))
 	add("vendorfile", nml_str(p["name"] + "_sphinx.ang"))
 	add("ipfmap", nml_str(p["name"] + "_ipf.png"))
@@ -642,6 +660,46 @@ def act_materials(p):
 	return cache
 
 
+SCRATCH_REUSE_DAYS = 12  # Kamiak deletes workspaces after 14 days: start a new one before then
+
+
+def input_dir(log):
+	"""Folder for uploads: a scratch workspace (made with mkworkspace and reused), a set folder, or None."""
+	mode = (CONFIG.get("scratch") or "").strip()
+	if mode.lower() in ("", "none", "off", "no"):
+		return None
+	if mode.lower() != "auto":
+		d = abs_remote(mode)
+		run_remote("mkdir -p %s" % rpath(d))
+		return d
+	if is_local():
+		return None
+	state = load_json("scratch.json", {})
+	key = target()
+	ws = state.get(key, {})
+	if ws.get("path") and time.time() - ws.get("made", 0) < SCRATCH_REUSE_DAYS * 86400:
+		if run_remote("test -d %s -a -w %s && echo ok || echo gone" % (rpath(ws["path"]), rpath(ws["path"]))).strip() == "ok":
+			return ws["path"]
+	if run_remote("command -v mkworkspace > /dev/null && echo yes || echo no").strip() != "yes":
+		log("no mkworkspace on the cluster: uploads go to " + CONFIG["workdir"] + " (set Scratch for uploads on the Connection tab)")
+		return None
+	out = run_remote("mkworkspace -q -n emsphinx 2>&1 || mkworkspace -n emsphinx 2>&1", timeout=120)
+	paths = [l.strip() for l in out.splitlines() if l.strip().startswith("/")]
+	if not paths or run_remote("test -d %s && echo ok || echo no" % rpath(paths[-1])).strip() != "ok":
+		raise RemoteError("couldn't create a scratch workspace with mkworkspace:\n" + out.strip()[-800:] +
+						  "\nSet Scratch for uploads on the Connection tab to a folder (or none).")
+	old = ws.get("path")
+	state[key] = {"path": paths[-1], "made": time.time(), "previous": [p for p in ([old] if old else []) + ws.get("previous", []) if p][:3]}
+	save_json("scratch.json", state)
+	log("created scratch workspace %s for uploads (Kamiak deletes it after 2 weeks; results stay in %s)" % (paths[-1], CONFIG["workdir"]))
+	return paths[-1]
+
+
+def previous_scratch():
+	"""Older scratch workspaces of this app (files there can be moved instead of uploaded again)."""
+	return load_json("scratch.json", {}).get(target(), {}).get("previous", [])
+
+
 def act_submit(p):
 	name = re.sub(r"[^A-Za-z0-9_.-]+", "_", p.get("name", "").strip()) or "scan"
 	pat = os.path.expanduser(p["patfile"].strip())
@@ -677,10 +735,17 @@ def act_submit(p):
 			log(mem_note)
 		log("creating " + rdir)
 		run_remote("mkdir -p %s" % rpath(rdir))
+		sdir = input_dir(log)
+		idir = (sdir.rstrip("/") + "/" + name) if sdir else rdir
+		if idir != rdir:
+			run_remote("mkdir -p %s" % rpath(idir))
+			log("uploads go to " + idir)
+		# move files uploaded to the results folder before (frees the home quota), copy from old workspaces
+		elsewhere = [(rdir, "mv")] + [(d.rstrip("/") + "/" + name, "cp") for d in previous_scratch()]
 		for f in [pat] + ([ang] if ang else []):
 			log("uploading %s (%.1f MB)" % (os.path.basename(f), os.path.getsize(f) / 1e6))
-			log(remote_name(f) + ": " + upload(f, rdir, log))
-		nml = build_namelist(p, rdir)
+			log(remote_name(f) + ": " + upload(f, idir, log, move_from=elsewhere))
+		nml = build_namelist(p, rdir, idir)
 		nml_name = name + ".nml"
 		write_remote_file(rdir + "/" + nml_name, nml)
 		log("wrote " + nml_name)
@@ -689,7 +754,7 @@ def act_submit(p):
 			rpath(rdir), rpath(rdir + "/" + name + "-%j.log"), rpath(CONFIG["src"] + "/hpc/kamiak.slurm"), shlex.quote(nml_name))
 		jid = sbatch(args, {"EMSPHINX_EXE": abs_remote(CONFIG["build"]) + "/IndexEBSD", "EMSPHINX_MODULES": CONFIG["modules"], "EMSPHINX_SRC": abs_remote(CONFIG["src"])})
 		log("submitted job " + jid)
-		job = {"id": jid, "kind": "index", "name": name, "dir": rdir, "log": rdir + "/" + name + "-" + jid + ".log",
+		job = {"id": jid, "kind": "index", "name": name, "dir": rdir, "inputs": idir, "log": rdir + "/" + name + "-" + jid + ".log",
 			   "submitted": stamp, "host": CONFIG["host"], "outputs": [name + "_sphinx.ang", name + "_ipf.png", name + "_qual.png", name + "_sphinx.h5"],
 			   "settings": {k: p.get(k) for k in ("masterfiles", "bw", "refine", "normed", "average", "avg_radius", "nlpar_lambda", "roi", "gpus")}}
 		with JOBS_LOCK:
@@ -834,7 +899,10 @@ def act_task(p):
 
 def act_preview_nml(p):
 	p = dict(p, name=re.sub(r"[^A-Za-z0-9_.-]+", "_", p.get("name", "").strip()) or "scan")
-	return {"nml": build_namelist(p, (CONFIG["workdir"].rstrip("/") + "/" + p["name"]))}
+	rdir = CONFIG["workdir"].rstrip("/") + "/" + p["name"]
+	mode = (CONFIG.get("scratch") or "").strip()
+	idir = None if mode.lower() in ("", "none", "off", "no") else ("<scratch workspace>" if mode.lower() == "auto" else mode.rstrip("/")) + "/" + p["name"]
+	return {"nml": build_namelist(p, rdir, idir)}
 
 
 ACTIONS = {
