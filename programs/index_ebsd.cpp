@@ -155,6 +155,20 @@ try {
 	if(threads >= 0) nml.nThread = threads;
 	if(0 == nml.nThread) nml.nThread = (int32_t)usableCpus();
 
+	//a scan stopped early has fewer patterns than its header promises: index the complete rows
+	{
+		std::shared_ptr<emsphinx::ebsd::PatternFile> pat = emsphinx::ebsd::PatternFile::Read(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1]);
+		const size_t rows = emsphinx::ebsd::CompleteScanRows(pat->numPat(), nml.scanDims[0], nml.scanDims[1], nml.hexGrid);
+		if(rows < (size_t)nml.scanDims[1]) {
+			const size_t need = nml.hexGrid[0] > 0 ? emsphinx::ebsd::HexGridPoints(nml.hexGrid[0], nml.hexGrid[1], nml.scanDims[1]) : (size_t)nml.scanDims[0] * nml.scanDims[1];
+			if(0 == rows) throw std::runtime_error("the pattern file has " + std::to_string(pat->numPat()) + " patterns: not even one complete scan row");
+			std::cout << "\n * * * * * * warning: the pattern file has " << pat->numPat() << " patterns but the scan has " << need << " points (" << need - pat->numPat()
+			          << " missing, the scan was probably stopped early): indexing the first " << rows << " of " << nml.scanDims[1] << " rows * * * * * * \n" << std::endl;
+			nml.scanDims[1] = (int32_t)rows;
+			if(nml.hexGrid[0] > 0) nml.hexGrid[2] = (int)rows;
+		}
+	}
+
 	//neighbor pattern averaging (NPAR / NLPAR): write an averaged pattern file and index that instead
 	if(nparCli  >= 0) {nml.nparRad  = nparCli ; if(nparCli  > 0) nml.nlparRad = 0;}
 	if(nlparCli >= 0) {nml.nlparRad = nlparCli; if(nlparCli > 0) nml.nparRad  = 0;}
@@ -172,7 +186,7 @@ try {
 		}
 		out = nml.opath + out;
 		if(out == nml.patFile) throw std::runtime_error("averaged pattern file would overwrite the input patterns");
-		std::shared_ptr<emsphinx::ebsd::PatternFile> pat = emsphinx::ebsd::OpenScanPatterns(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1], nml.hexGrid);
+		std::shared_ptr<emsphinx::ebsd::PatternFile> pat = emsphinx::ebsd::OpenScanPatterns(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1], nml.hexGrid, (size_t)nml.scanDims[0] * nml.scanDims[1]);
 		std::vector<char> mask = nml.roi.buildMask(nml.scanDims[0], nml.scanDims[1]);
 		if(std::none_of(mask.begin(), mask.end(), [](char c){return c != 0;})) mask.clear();//no roi -> everything
 		Timer t;

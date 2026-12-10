@@ -270,7 +270,7 @@ namespace emsphinx {
 			}
 
 			//read patterns and sanity check number / size
-			pat = OpenScanPatterns(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1], nml.hexGrid);//hex grid scans are read as a square grid
+			pat = OpenScanPatterns(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1], nml.hexGrid, (size_t)nml.scanDims[0] * nml.scanDims[1]);//hex grid scans are read as a square grid
 			const size_t numScanPts = (size_t)nml.scanDims[0] * nml.scanDims[1];
 			if(pat->numPat() < numScanPts) throw std::runtime_error("not enough patterns for scan");
 			else if(pat->numPat() > numScanPts) {
