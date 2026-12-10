@@ -368,6 +368,7 @@ namespace nml {
 							if('\'' != delim) throw std::runtime_error("unexpected delimiter string opening in line " + std::to_string(lineNum) + " \"" + line + "\"");
 						}
 					}
+					iss >> std::noskipws;//keep the spaces inside the next string (e.g. 'Co (alpha-cobalt) [A3] {20kV}.sht')
 				}
 			} else {//we have string representations of booleans, integers, or floating point numbers to extract
 				while(std::getline(iss, tok, ',')) {//tokenize
