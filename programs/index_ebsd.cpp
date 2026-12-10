@@ -173,35 +173,38 @@ try {
 	if(nparCli  >= 0) {nml.nparRad  = nparCli ; if(nparCli  > 0) nml.nlparRad = 0;}
 	if(nlparCli >= 0) {nml.nlparRad = nlparCli; if(nlparCli > 0) nml.nparRad  = 0;}
 	if(lamCli    > 0) nml.nlparLam = lamCli;
+	//the averaged patterns are kept in memory unless parfile asks for a file (that file is twice the size
+	//of 8 bit input, which can fill a home directory quota)
+	std::shared_ptr<emsphinx::ebsd::PatternFile> averaged;
 	if(nml.nparRad > 0 || nml.nlparRad > 0) {
 		emsphinx::ebsd::PatternAverage avg;
 		avg.mode   = nml.nlparRad > 0 ? emsphinx::ebsd::PatternAverage::Mode::NLPAR : emsphinx::ebsd::PatternAverage::Mode::NPAR;
 		avg.radius = nml.nlparRad > 0 ? nml.nlparRad : nml.nparRad;
 		avg.lambda = nml.nlparLam;
-		std::string out = nml.parFile;
-		if(out.empty()) {
-			std::string base = nml.patFile.substr(nml.patFile.find_last_of("/\\") == std::string::npos ? 0 : nml.patFile.find_last_of("/\\") + 1);
-			base = base.substr(0, base.find_last_of('.'));
-			out = base + "_" + avg.name() + ".up2";
-		}
-		out = nml.opath + out;
-		if(out == nml.patFile) throw std::runtime_error("averaged pattern file would overwrite the input patterns");
+		const bool toFile = !nml.parFile.empty();
+		const std::string out = nml.opath + nml.parFile;
+		if(toFile && out == nml.patFile) throw std::runtime_error("averaged pattern file would overwrite the input patterns");
 		std::shared_ptr<emsphinx::ebsd::PatternFile> pat = emsphinx::ebsd::OpenScanPatterns(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1], nml.hexGrid, (size_t)nml.scanDims[0] * nml.scanDims[1]);
 		std::vector<char> mask = nml.roi.buildMask(nml.scanDims[0], nml.scanDims[1]);
 		if(std::none_of(mask.begin(), mask.end(), [](char c){return c != 0;})) mask.clear();//no roi -> everything
 		Timer t;
-		avg.run(*pat, nml.scanDims[0], nml.scanDims[1], mask, out, nml.nThread, [](const std::string& msg){std::cout << msg << std::endl;});
+		auto log = [](const std::string& msg){std::cout << msg << std::endl;};
+		if(toFile) {
+			avg.run(*pat, nml.scanDims[0], nml.scanDims[1], mask, out, nml.nThread, log);
+			nml.patFile = out;
+			nml.patName.clear();
+		} else {
+			averaged = avg.runInMemory(*pat, nml.scanDims[0], nml.scanDims[1], mask, nml.nThread, log);
+		}
 		std::cout << "pattern averaging took " << t.poll() << " s\n";
-		nml.patFile = out;
-		nml.patName.clear();
-		nml.hexGrid[0] = nml.hexGrid[1] = nml.hexGrid[2] = 0;//the averaged file is already on the square grid
+		nml.hexGrid[0] = nml.hexGrid[1] = nml.hexGrid[2] = 0;//the averaged patterns are already on the square grid
 	}
 
 	////////////////////////////////////////////////////////////////////////
 	//                    Read Inputs / Build Indexers                    //
 	////////////////////////////////////////////////////////////////////////
 
-	emsphinx::ebsd::IndexingData<Real> idxData(nml);
+	emsphinx::ebsd::IndexingData<Real> idxData(nml, averaged);//averaged: patterns averaged in memory (null: read nml.patFile)
 
 	//switch to the GPU backend if requested / available
 	if(useGpu) {

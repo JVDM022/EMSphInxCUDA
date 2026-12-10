@@ -88,7 +88,7 @@ namespace emsphinx {
 			//@brief     : initialize indexing
 			//@param nml : namelist to initailze with
 			//@param pIpf: location to write ipf colorsnamelist to initailze with
-			void initialize(Namelist& nml, char * pIpf);
+			void initialize(Namelist& nml, char * pIpf, std::shared_ptr<PatternFile> pats = nullptr);
 
 		public:
 
@@ -96,6 +96,9 @@ namespace emsphinx {
 		    IndexingData& operator=(IndexingData const&) = delete;
 
 		    IndexingData(Namelist& nml, char * pIpf = NULL) {initialize(nml, pIpf);}
+
+		    //@brief: index patterns that are already open (e.g. averaged in memory) instead of reading nml.patFile
+		    IndexingData(Namelist& nml, std::shared_ptr<PatternFile> pats) {initialize(nml, NULL, pats);}
 
 			std::vector< MasterSpectra<Real> >                        phases     ;//master patterns to index against
 			std::shared_ptr<PatternFile>                              pat        ;//raw patterns to index
@@ -249,7 +252,7 @@ namespace emsphinx {
 		//@param nml : namelist to initailze with
 		//@param pIpf: location to write ipf colorsnamelist to initailze with
 		template <typename Real>
-		void IndexingData<Real>::initialize(Namelist& nml, char * pIpf) {
+		void IndexingData<Real>::initialize(Namelist& nml, char * pIpf, std::shared_ptr<PatternFile> pats) {
 			namelist = nml;
 			nml.writeFileHeader();//save meta data up front
 
@@ -270,7 +273,7 @@ namespace emsphinx {
 			}
 
 			//read patterns and sanity check number / size
-			pat = OpenScanPatterns(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1], nml.hexGrid, (size_t)nml.scanDims[0] * nml.scanDims[1]);//hex grid scans are read as a square grid
+			pat = pats ? pats : OpenScanPatterns(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1], nml.hexGrid, (size_t)nml.scanDims[0] * nml.scanDims[1]);//hex grid scans are read as a square grid
 			const size_t numScanPts = (size_t)nml.scanDims[0] * nml.scanDims[1];
 			if(pat->numPat() < numScanPts) throw std::runtime_error("not enough patterns for scan");
 			else if(pat->numPat() > numScanPts) {

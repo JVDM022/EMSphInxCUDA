@@ -15,6 +15,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -658,6 +659,13 @@ def act_submit(p):
 	cpus = max(1, int(p.get("cpus_per_gpu", 20))) * gpus
 	hours = float(p.get("hours", 4))
 	mem = max(8, int(p.get("mem_gb", 64)))
+	mem_note = ""
+	if p.get("average") in ("npar", "nlpar"):
+		# averaging holds the patterns plus their 16 bit average in memory (about 3x an 8 bit file)
+		need = int(math.ceil(3.2 * os.path.getsize(pat) / 1e9 + 10))
+		if need > mem:
+			mem_note = "memory request raised from %d to %d GB: %s holds all patterns in memory" % (mem, need, p["average"].upper())
+			mem = need
 
 	def work(log):
 		rdir = abs_remote(rdir_rel)
@@ -665,6 +673,8 @@ def act_submit(p):
 		if run_remote("grep -q EMSPHINX_MODULES %s && echo ok || echo old" % rpath(script)).strip() != "ok":
 			raise RemoteError("EMSphInx on the cluster is out of date (its job script doesn't load the right modules). "
 							  "Open Install & update, click Get latest version, then submit again; nothing was uploaded.")
+		if mem_note:
+			log(mem_note)
 		log("creating " + rdir)
 		run_remote("mkdir -p %s" % rpath(rdir))
 		for f in [pat] + ([ang] if ang else []):

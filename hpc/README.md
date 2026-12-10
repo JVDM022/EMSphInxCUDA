@@ -112,12 +112,16 @@ or `npar = 1,`. Alternatively, on the command line: `--nlpar`, `--nlpar=2`, `--n
 (1 → 3×3, 2 → 5×5, 3 → 7×7). `nlparlambda` sets how readily dissimilar neighbors are still
 averaged in: larger values smooth more.
 
-The averaged patterns are written to `opath` as `<patfile>_nlpar.up2` (or `_npar`, or the name in
-`parfile`) and then indexed. To index the same averaged patterns again, for example with another
-bandwidth, set `patfile` to that `.up2` and turn averaging off. With a `roimask`, only points inside
-the region are averaged, though their neighbors outside it are still used. All patterns are held in
-memory while averaging, at their stored size (1 byte per pixel for `.up1`); the log prints the
-amount.
+The averaged patterns are kept in memory and indexed from there, so no file is written. To keep
+them, set `parfile = 'name.up2'`: they are then written to `opath` under that name. Such a file is
+16 bit, so twice the size of 8-bit `.up1` input, which can fill a home directory quota. To index the
+same averaged patterns again, for example with another bandwidth, set `patfile` to that `.up2` and
+turn averaging off. With a `roimask`, only points inside the region are averaged, though their
+neighbors outside it are still used.
+
+Averaging holds all patterns in memory at their stored size (1 byte per pixel for `.up1`), plus
+the 16-bit average: about 3x the size of an 8-bit pattern file in total. The log prints the
+amounts. Request enough memory (`--mem`); the Mac app does this automatically.
 
 On a simulated scan with heavy noise (`hpc/regress.sh` checks this every run), the share of points
 misindexed by more than 3° went from 30 % without averaging to 9 % with NPAR and 4 % with NLPAR. NPAR's

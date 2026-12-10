@@ -34,7 +34,10 @@
 #include <algorithm>
 #include <atomic>
 #include <iomanip>
+#include <memory>
 #include <mutex>
+#include <ostream>
+#include <streambuf>
 #include <sstream>
 #include <cmath>
 #include <cstdint>
@@ -70,6 +73,17 @@ namespace emsphinx {
 			//@param thr   : number of threads to use
 			//@param log   : [optional] progress / info messages
 			void run(PatternFile& pat, const size_t scanW, const size_t scanH, std::vector<char> const& mask, const std::string out, const size_t thr, std::function<void(const std::string&)> log = nullptr) const;
+
+			//@brief       : average the patterns of a scan and keep the result in memory (no file is written)
+			//@param ...   : as for run
+			//@return      : the averaged patterns (16 bit, scanW * scanH of them), ready to index
+			std::shared_ptr<PatternFile> runInMemory(PatternFile& pat, const size_t scanW, const size_t scanH, std::vector<char> const& mask, const size_t thr, std::function<void(const std::string&)> log = nullptr) const;
+
+		private:
+			//@brief     : load and average the patterns, writing them (16 bit, scan order) to a stream
+			//@param flip: vertically flip the output patterns
+			//@return    : mean total neighbor weight per pattern
+			double average(PatternFile& pat, const size_t scanW, const size_t scanH, std::vector<char> const& mask, std::ostream& os, const bool flip, const size_t thr, std::function<void(const std::string&)> log) const;
 		};
 
 		namespace detail {
@@ -193,8 +207,7 @@ namespace emsphinx {
 			}
 		}
 
-		inline void PatternAverage::run(PatternFile& pat, const size_t scanW, const size_t scanH, std::vector<char> const& mask, const std::string out, const size_t thr, std::function<void(const std::string&)> log) const {
-			if(Mode::None == mode) return;
+		inline double PatternAverage::average(PatternFile& pat, const size_t scanW, const size_t scanH, std::vector<char> const& mask, std::ostream& os, const bool flip, const size_t thr, std::function<void(const std::string&)> log) const {
 			if(radius < 1) throw std::runtime_error("pattern averaging radius must be at least 1");
 			if(Mode::NLPAR == mode && !(lambda > 0)) throw std::runtime_error("NLPAR lambda must be positive");
 			const size_t num = scanW * scanH;
@@ -228,13 +241,6 @@ namespace emsphinx {
 				if(got < num) throw std::runtime_error("couldn't read all patterns for averaging");
 			}
 
-			//output: EDAX .up2 (version 1 header: version, width, height, data offset)
-			std::ofstream os(out, std::ios::out | std::ios::binary);
-			if(!os) throw std::runtime_error("couldn't create " + out);
-			const int32_t hdr[4] = {1, (int32_t)w, (int32_t)h, 16};
-			os.write((char const*)hdr, sizeof(hdr));
-			const bool flip = !pat.flipY();//.up2 files are read as flipped, so flip patterns from files that aren't
-
 			double wMean = 0;
 			switch(pat.pixelType()) {
 				case ImageSource::Bits::U8 : detail::averagePatterns(*this, (uint8_t  const*)raw.data(), w, h, scanW, scanH, mask, flip, 0, 256, os, thr, wMean); break;//x256 keeps the extra precision from averaging
@@ -247,13 +253,59 @@ namespace emsphinx {
 				} break;
 				default: throw std::runtime_error("unsupported pattern pixel type for averaging");
 			}
-			if(!os) throw std::runtime_error("failed writing " + out);
+			if(log && pat.numPat() > num) log("note: " + std::to_string(pat.numPat() - num) + " patterns after the scan were not copied");
+			return wMean;
+		}
+
+		namespace detail {
+			//@brief: averaged patterns held in memory
+			class MemoryPatternFile : public BufferedPatternFile {
+				public:
+					MemoryPatternFile(const size_t w, const size_t h, const size_t n, const bool flip) {
+						setShape(w, h, ImageSource::Bits::U16);
+						setNum(n);
+						flp = flip;
+						idx = 0;
+						allocate();
+					}
+			};
+
+			//@brief: stream buffer writing into a fixed block of memory
+			struct SpanBuf : public std::streambuf {
+				SpanBuf(char * p, const size_t n) {setp(p, p + n);}
+			};
+		}
+
+		inline void PatternAverage::run(PatternFile& pat, const size_t scanW, const size_t scanH, std::vector<char> const& mask, const std::string out, const size_t thr, std::function<void(const std::string&)> log) const {
+			if(Mode::None == mode) return;
+			//output: EDAX .up2 (version 1 header: version, width, height, data offset)
+			std::ofstream os(out, std::ios::out | std::ios::binary);
+			if(!os) throw std::runtime_error("couldn't create " + out);
+			const int32_t hdr[4] = {1, (int32_t)pat.width(), (int32_t)pat.height(), 16};
+			os.write((char const*)hdr, sizeof(hdr));
+			const double wMean = average(pat, scanW, scanH, mask, os, !pat.flipY(), thr, log);//.up2 files are read as flipped, so flip patterns from files that aren't
+			if(!os) throw std::runtime_error("failed writing " + out + " (is the disk or your quota full?)");
 			if(log) {
-				if(pat.numPat() > num) log("note: " + std::to_string(pat.numPat() - num) + " patterns after the scan were not copied");
 				std::ostringstream ss;
 				ss << "wrote " << out << " (mean total neighbor weight per pattern: " << std::setprecision(3) << wMean << " of " << (2 * radius + 1) * (2 * radius + 1) << ")";
 				log(ss.str());
 			}
+		}
+
+		inline std::shared_ptr<PatternFile> PatternAverage::runInMemory(PatternFile& pat, const size_t scanW, const size_t scanH, std::vector<char> const& mask, const size_t thr, std::function<void(const std::string&)> log) const {
+			if(Mode::None == mode) throw std::runtime_error("no pattern averaging selected");
+			std::shared_ptr<detail::MemoryPatternFile> res = std::make_shared<detail::MemoryPatternFile>(pat.width(), pat.height(), scanW * scanH, pat.flipY());
+			const size_t bytes = res->imBytes() * res->numPat();
+			detail::SpanBuf sb(res->data(), bytes);
+			std::ostream os(&sb);
+			const double wMean = average(pat, scanW, scanH, mask, os, false, thr, log);//same orientation as the input
+			if(!os) throw std::runtime_error("averaged patterns didn't fit their buffer");
+			if(log) {
+				std::ostringstream ss;
+				ss << "averaged patterns kept in memory (" << std::setprecision(3) << bytes / (1024.0 * 1024.0 * 1024.0) << " GB, no file written; mean total neighbor weight per pattern: " << wMean << " of " << (2 * radius + 1) * (2 * radius + 1) << ")";
+				log(ss.str());
+			}
+			return res;
 		}
 
 	}//ebsd
