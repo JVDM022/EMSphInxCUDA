@@ -99,3 +99,10 @@ If a scan doesn't convert, export an `.ang` from OIM instead. To convert on the 
 ```bash
 python3 mac/osc2ang.py scan.osc scan.ang
 ```
+
+## Fast mode
+
+**Fast mode** (Resources) computes the cross correlation in single precision, which is about 2×
+faster on the GPU; orientation refinement stays in double precision. See "Fast mode" in
+`hpc/README.md` for the accuracy argument and the checks. It needs EMSphInx on the cluster to be up
+to date (Install & update, Get latest version).

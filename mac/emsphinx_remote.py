@@ -772,6 +772,9 @@ def act_submit(p):
 		if run_remote("grep -q EMSPHINX_MODULES %s && echo ok || echo old" % rpath(script)).strip() != "ok":
 			raise RemoteError("EMSphInx on the cluster is out of date (its job script doesn't load the right modules). "
 							  "Open Install & update, click Get latest version, then submit again; nothing was uploaded.")
+		if p.get("gpufloat") and run_remote("grep -aq -- --gpu-float %s && echo ok || echo old" % rpath(abs_remote(CONFIG["build"]) + "/IndexEBSD")).strip() != "ok":
+			raise RemoteError("Fast mode needs the latest EMSphInx on the cluster. Open Install & update, click "
+							  "Get latest version (it rebuilds), then submit again; nothing was uploaded.")
 		if mem_note:
 			log(mem_note)
 		log("creating " + rdir)
@@ -792,12 +795,12 @@ def act_submit(p):
 		log("wrote " + nml_name)
 		args = "%s --gres=gpu:%d --cpus-per-task=%d --mem=%dG --time=%s --job-name=%s --chdir=%s --output=%s %s %s" % (
 			slurm_common(CONFIG["gpu_partition"]), gpus, cpus, mem, slurm_time(hours), shlex.quote("emsphinx-" + name),
-			rpath(rdir), rpath(rdir + "/" + name + "-%j.log"), rpath(CONFIG["src"] + "/hpc/kamiak.slurm"), shlex.quote(nml_name))
+			rpath(rdir), rpath(rdir + "/" + name + "-%j.log"), rpath(CONFIG["src"] + "/hpc/kamiak.slurm"), shlex.quote(nml_name) + (" --gpu-float" if p.get("gpufloat") else ""))
 		jid = sbatch(args, {"EMSPHINX_EXE": abs_remote(CONFIG["build"]) + "/IndexEBSD", "EMSPHINX_MODULES": CONFIG["modules"], "EMSPHINX_SRC": abs_remote(CONFIG["src"])})
 		log("submitted job " + jid)
 		job = {"id": jid, "kind": "index", "name": name, "dir": rdir, "inputs": idir, "log": rdir + "/" + name + "-" + jid + ".log",
 			   "submitted": stamp, "host": CONFIG["host"], "outputs": [name + "_sphinx.ang", name + "_ipf.png", name + "_qual.png", name + "_sphinx.h5"],
-			   "settings": {k: p.get(k) for k in ("masterfiles", "bw", "refine", "normed", "average", "avg_radius", "nlpar_lambda", "roi", "gpus")}}
+			   "settings": {k: p.get(k) for k in ("masterfiles", "bw", "refine", "normed", "average", "avg_radius", "nlpar_lambda", "roi", "gpus", "gpufloat")}}
 		with JOBS_LOCK:
 			JOBS.insert(0, job)
 		save_jobs()

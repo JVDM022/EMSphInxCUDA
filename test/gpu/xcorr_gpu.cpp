@@ -49,12 +49,13 @@ int main(int argc, char* argv[]) {
 	const size_t bw  = argc > 1 ? std::stoul(argv[1]) : 53;
 	const size_t num = argc > 2 ? std::stoul(argv[2]) : 64;
 	const int    dev = argc > 3 ? std::stoi (argv[3]) : 0;
+	const bool   low = argc > 4 && std::string(argv[4]) == "float";//mixed precision engine
 	if(!gpu::available() || gpu::deviceCount() < 1) {
 		std::cout << "no CUDA device available, skipping\n";
 		return 77;
 	}
 	std::cout << "device   : " << gpu::deviceDescription(dev) << '\n';
-	std::cout << "bandwidth: " << bw << ", patterns: " << num << '\n';
+	std::cout << "bandwidth: " << bw << ", patterns: " << num << (low ? ", mixed precision (single precision cross correlation grid)" : "") << '\n';
 
 	std::mt19937_64 gen(42);
 	const size_t dim = bw + (bw % 2 == 0 ? 3 : 2);
@@ -119,7 +120,7 @@ int main(int argc, char* argv[]) {
 		}
 	}
 	const gpu::Tables<Real> tbl = gpu::buildTables<Real>(bw);
-	auto data = gpu::makeDeviceData<Real>(dev, tbl, specs);
+	auto data = gpu::makeDeviceData<Real>(dev, tbl, specs, low);
 	gpu::Engine<Real> eng(data);
 	std::cout << "GPU batch: " << eng.maxBatch() << '\n';
 	const size_t slP = eng.cubeSize();
@@ -168,7 +169,11 @@ int main(int argc, char* argv[]) {
 			for(int k = 0; k < 3; k++) de = std::max(de, std::fabs(cpuEu[i * 3 + k] - gpuEu[i * 3 + k]));
 			worstC = std::max(worstC, dc);
 			worstE = std::max(worstE, de);
-			if(dc > 1e-6 || de > 1e-6) ++mismatch;
+			//single precision grid: peak values carry ~1e-6 relative rounding, interpolated orientations a
+			//small fraction of a grid cell; refinement (double precision) converges to within its tolerance
+			const Real tolC = low ? (ref ? Real(1e-5) : Real(1e-4)) : Real(1e-6);
+			const Real tolE = low ? Real(1e-3) : Real(1e-6);
+			if(dc > tolC || de > tolE) ++mismatch;
 		}
 		const double tc = std::chrono::duration<double>(t1 - t0).count();
 		const double tg = std::chrono::duration<double>(t2 - t1).count();
