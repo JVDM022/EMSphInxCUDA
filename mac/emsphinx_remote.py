@@ -34,6 +34,9 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import preview  # noqa: E402  (pattern preview: raw, processed, NPAR / NLPAR averaged)
+
 APP_NAME = "EMSphInx Remote"
 VERSION = "1.0"
 
@@ -678,6 +681,14 @@ def act_inspect(p):
 	return out
 
 
+def act_pattern(p):
+	pat = os.path.expanduser(p.get("patfile", "").strip())
+	if not os.path.isfile(pat):
+		raise RuntimeError("choose the pattern file to see a pattern")
+	cols, rows = int(p.get("cols") or 0), int(p.get("rows") or 0)
+	return preview.pattern_preview(pat, int(p.get("x", 0)), int(p.get("y", 0)), cols, rows, p)
+
+
 def privacy_hint(e):
 	"""macOS blocks reading Documents / Desktop / Downloads until the app is allowed to."""
 	if sys.platform == "darwin" and isinstance(e, PermissionError):
@@ -958,7 +969,7 @@ ACTIONS = {
 	"status": act_status, "login": act_login, "logout": act_logout, "config": act_config, "choose": act_choose,
 	"inspect": act_inspect, "materials": act_materials, "submit": act_submit, "maint": act_maint, "jobs": act_jobs,
 	"log": act_log, "cancel": act_cancel, "forget": act_forget, "download": act_download, "preview": act_preview,
-	"task": act_task, "nml": act_preview_nml,
+	"task": act_task, "nml": act_preview_nml, "pattern": act_pattern,
 }
 
 ################################################################################
@@ -1041,7 +1052,7 @@ def code_version():
 	"""Fingerprint of this app's files, so a rebuilt app replaces a still-running older copy."""
 	h = hashlib.md5()
 	here = os.path.dirname(os.path.abspath(__file__))
-	for f in ("emsphinx_remote.py", "ui.html", "osc2ang.py"):
+	for f in ("emsphinx_remote.py", "ui.html", "osc2ang.py", "preview.py"):
 		try:
 			with open(os.path.join(here, f), "rb") as fh:
 				h.update(fh.read())

@@ -161,6 +161,19 @@
 			<label class="chk"><input type="checkbox" id="normed" checked> Normalized correlation</label>
 			<label class="chk"><input type="checkbox" id="gausbckg"> Subtract Gaussian background</label>
 		</div>
+		<div id="pvbox" style="margin-top:14px;border-top:1px solid var(--line, #ddd);padding-top:10px">
+			<div class="info"><b>Pattern preview</b> (on this computer): one Kikuchi pattern of the scan, to see what the averaging and processing above do to it. Updates when you change them.</div>
+			<div class="row" style="gap:14px;align-items:flex-start;flex-wrap:wrap;margin-top:6px">
+				<div><div class="info">Raw pattern</div><img id="rawimg" alt="" style="width:200px;display:block;background:#222"></div>
+				<div><div class="info">Processed, no averaging</div><img id="plainimg" alt="" style="width:200px;display:block;background:#222"></div>
+				<div><div class="info" id="avglabel">Processed, with averaging</div><img id="procimg" alt="" style="width:200px;display:block;background:#222"></div>
+			</div>
+			<div class="row" style="gap:10px;margin-top:8px;align-items:flex-end">
+				<label class="f" style="width:90px">Point x<input type="number" id="pvx" value="0" min="0"></label>
+				<label class="f" style="width:90px">Point y<input type="number" id="pvy" value="0" min="0"></label>
+				<div class="info" id="pvinfo">Choose the pattern file to see a preview.</div>
+			</div>
+		</div>
 	</section>
 
 	<section class="card">
@@ -388,6 +401,8 @@ async function inspect() {
 		if (!r.ang) $("geominfo").innerHTML = "<b>No .ang or .osc found next to the patterns</b>: choose it above to fill in the pattern center and scan size.";
 		else $("geominfo").innerHTML = "Highlighted boxes were read from your files. " + $("geominfo").innerHTML;
 		$("fileinfo").innerHTML = info.join("<br>");
+		if (num("cols") && num("rows")) { $("pvx").value = Math.floor(num("cols") / 2); $("pvy").value = Math.floor(num("rows") / 2); }
+		schedulePreview(0);
 	} catch (e) { toast(e.message, true); }
 }
 
@@ -454,6 +469,28 @@ $("submit").onclick = () => guard($("submit"), async () => {
 	const r = await api("submit", f);
 	await followTask(r.task, $("tasklog"), $("task"));
 });
+/* ---------- pattern preview: what NPAR / NLPAR and the processing do to one pattern ---------- */
+let pvTimer = null, pvSeq = 0;
+function schedulePreview(delay = 350) { clearTimeout(pvTimer); pvTimer = setTimeout(runPreview, delay); }
+async function runPreview() {
+	const f = form();
+	if (!f.patfile) return;
+	const seq = ++pvSeq;
+	const avg = {none: "", npar: "NPAR", nlpar: "NLPAR"}[f.average];
+	$("avglabel").textContent = avg ? `Processed, with ${avg}` : "Processed (averaging: none)";
+	$("pvinfo").textContent = "updating…";
+	try {
+		const r = await api("pattern", {patfile: f.patfile, cols: f.cols, rows: f.rows, x: num("pvx") || 0, y: num("pvy") || 0,
+			circmask: f.circmask, gausbckg: f.gausbckg, nregions: f.nregions, average: f.average, avg_radius: f.avg_radius, nlpar_lambda: f.nlpar_lambda});
+		if (seq !== pvSeq) return;  // a newer request is on its way
+		$("rawimg").src = r.raw; $("plainimg").src = r.plain; $("procimg").src = r.processed;
+		$("pvinfo").textContent = `point (${num("pvx")}, ${num("pvy")}), pattern #${r.index}` + (r.note ? " · " + r.note : "");
+	} catch (e) { if (seq === pvSeq) $("pvinfo").textContent = e.message; }
+}
+["circmask", "gausbckg", "nregions", "average", "avg_radius", "nlpar_lambda", "pvx", "pvy", "cols", "rows"].forEach((id) => {
+	$(id).addEventListener("change", () => schedulePreview()); $(id).addEventListener("input", () => schedulePreview());
+});
+
 async function followTask(id, pre, box) {
 	box.style.display = "block";
 	for (;;) {
