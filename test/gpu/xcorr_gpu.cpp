@@ -166,7 +166,17 @@ int main(int argc, char* argv[]) {
 		for(size_t i = 0; i < num * nPh; i++) {
 			const Real dc = std::fabs(cpuCorr[i] - gpuCorr[i]) / std::max(std::fabs(cpuCorr[i]), Real(1e-12));
 			Real de = 0;
-			for(int k = 0; k < 3; k++) de = std::max(de, std::fabs(cpuEu[i * 3 + k] - gpuEu[i * 3 + k]));
+			//a phase with n fold rotational symmetry about z has n equally high peaks, 2 pi / n apart in alpha
+			//(or gamma): rounding can pick a different one, which is the same orientation
+			const Real per = Real(2) * emsphinx::Constants<Real>::pi / (Real)std::max<size_t>(1, specs[i % nPh].nFold);
+			for(int k = 0; k < 3; k++) {
+				Real d = std::fabs(cpuEu[i * 3 + k] - gpuEu[i * 3 + k]);
+				if(1 != k) {
+					d = std::fmod(d, per);
+					d = std::min(d, per - d);
+				}
+				de = std::max(de, d);
+			}
 			worstC = std::max(worstC, dc);
 			worstE = std::max(worstE, de);
 			//single precision grid: peak values carry ~1e-6 relative rounding, interpolated orientations a
