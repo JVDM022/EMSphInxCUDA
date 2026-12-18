@@ -207,8 +207,11 @@ namespace emsphinx {
 				const double gpu = (ns[Correlate] + ns[Refine]) * 1e-9;
 				const double cpu = (ns[Read] + ns[Spectra]) * 1e-9;
 				os << "\tGPU engines busy " << std::setprecision(0) << (wall > 0 && engines > 0 ? 100 * gpu / (wall * engines) : 0) << "% of the time, CPU threads busy preparing patterns " << (wall > 0 ? 100 * cpu / (wall * threads) : 0) << "%\n";
-				if(ns[Wait] * 1e-9 > 0.25 * tot) os << "\t=> GPU bound: threads spend much of their time waiting for a GPU engine\n";
-				else if(cpu > 0.6 * tot)         os << "\t=> CPU bound: preparing patterns on the CPU takes most of the time\n";
+				const double gpuBusy = wall > 0 && engines > 0 ? gpu / (wall * engines) : 0;
+				const double cpuBusy = wall > 0 && threads > 0 ? cpu / (wall * threads) : 0;
+				if(gpuBusy >= 0.8 || ns[Wait] * 1e-9 > 0.25 * tot) os << "\t=> GPU bound: the GPU is (nearly) always busy, more CPU threads won't help\n";
+				else if(cpuBusy >= 0.8 || cpu > 0.6 * tot)         os << "\t=> CPU bound: preparing patterns on the CPU takes most of the time\n";
+				else                                                 os << "\t=> neither GPU nor CPU fully busy (small scan, or batches too small)\n";
 				os.flags(f);
 			}
 			private:
