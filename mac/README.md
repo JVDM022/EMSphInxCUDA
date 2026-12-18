@@ -123,4 +123,4 @@ python3 mac/osc2ang.py scan.osc scan.ang
 The default for new jobs is set on the **Connection** tab ("Default precision for new jobs"); each job
 can still be switched on its own. Jobs run in fast mode say so in the Jobs list. See "Fast mode" in
 `hpc/README.md` for the accuracy argument and the checks. Fast mode needs EMSphInx on the cluster to be
-up to date (Install & update, Get latest version).
+up to date (Install & update, Update & build).

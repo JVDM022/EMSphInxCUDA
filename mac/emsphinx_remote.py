@@ -1430,7 +1430,7 @@ def prepare_submit(p):
 							  "Open Install & update, click Get latest version, then submit again; nothing was uploaded.")
 		if p.get("gpufloat") and run_remote("grep -aq -- --gpu-float %s && echo ok || echo old" % rpath(abs_remote(CONFIG["build"]) + "/IndexEBSD")).strip() != "ok":
 			raise RemoteError("Fast mode needs the latest EMSphInx on the cluster. Open Install & update, click "
-							  "Get latest version (it rebuilds), then submit again; nothing was uploaded.")
+							  "Update & build, wait for the build job to finish, then submit again; nothing was uploaded.")
 		if mem_note:
 			log(mem_note)
 		log("creating " + rdir)
