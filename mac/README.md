@@ -89,13 +89,17 @@ python3 mac/emsphinx_remote.py
 
 It also runs on Linux. With host `local` it drives a Slurm cluster from a login node itself.
 
-## Pattern preview (NPAR / NLPAR)
+## Preview: phase / IPF map and NPAR / NLPAR
 
-Under **4. Indexing** the app shows one Kikuchi pattern of the scan three ways: raw, processed without
-averaging, and processed with the chosen averaging (NPAR or NLPAR). It updates when you change the averaging,
-window, NLPAR strength, circular mask, Gaussian background or AHE regions, so you can see what each does
-before submitting. Point x / y pick the pattern (it starts at the middle of the scan). It runs on this
-computer, reads EDAX `.up1` / `.up2` files, and shows large patterns binned to at most 160 px a side.
+The **Preview** card (below the indexing settings) runs on this computer:
+
+- an **IPF-Z map** or **phase map** of the scan from its .ang. Phases get OIM Analysis' default colors in
+  order (phase 1 red, 2 green, 3 blue, 4 yellow, ...) and points that aren't indexed are black. The legend
+  lists each phase with its **total fraction** (of all scan points) and **partition fraction** (of the indexed
+  points), as OIM does. Click the map to pick a point.
+- that point's Kikuchi pattern three ways: raw, processed without averaging, and processed with the chosen
+  averaging (NPAR or NLPAR). It updates when you change the averaging, window, NLPAR strength, circular mask,
+  Gaussian background or AHE regions. Large patterns are shown binned to at most 160 px a side.
 
 ## OIM .osc files
 

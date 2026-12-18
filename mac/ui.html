@@ -70,6 +70,7 @@
 	#toast.err { border-color: var(--bad); }
 	#task { margin-top: 12px; display: none; }
 	input.fromfile { border-color: var(--good, #1a7f37); background: color-mix(in srgb, var(--good, #1a7f37) 8%, transparent); }
+	table.plegend { font-size: 11px; border-collapse: collapse; } table.plegend td, table.plegend th { padding: 1px 4px; text-align: left; } table.plegend th { font-weight: 600; color: var(--muted, #666); }
 	img.ipf { max-width: 100%; image-rendering: pixelated; border-radius: 7px; border: 1px solid var(--line); margin-top: 10px; }
 	.hidden { display: none !important; }
 	.muted { color: var(--muted); }
@@ -96,8 +97,8 @@
 	<section class="card">
 		<h3>1. Scan files</h3>
 		<div class="grid wide">
-			<label class="f">Patterns (.up1, .up2, .ebsp, .h5)
-				<div class="row"><input type="text" id="patfile" placeholder="/Users/you/data/scan.up1"><button class="b" data-choose="patfile">Choose…</button></div>
+			<label class="f">Patterns (.up1, .up2, .ebsp, .h5, or a folder of <i>scan</i>_x#y#.jpg images) <span class="hint">an image folder named like the scan file is found automatically</span>
+				<div class="row"><input type="text" id="patfile" placeholder="C:\data\scan.up1 or C:\data\scan"><button class="b" data-choose="patfile">File…</button><button class="b" data-choose="patfile" data-kind="folder" title="A folder with one image per pattern">Folder…</button></div>
 			</label>
 			<label class="f">Scan file (.ang or OIM .osc) <span class="hint">scan size and pattern center; found automatically next to the patterns, an .osc is converted to .ang</span>
 				<div class="row"><input type="text" id="angfile" placeholder="/Users/you/data/scan.ang"><button class="b" data-choose="angfile">Choose…</button></div>
@@ -108,6 +109,15 @@
 			<label class="f hidden" id="patdset-wrap">HDF5 pattern dataset<input type="text" id="patdset" placeholder="Scan 1/EBSD/Data/Pattern"></label>
 		</div>
 		<div class="info" id="fileinfo"></div>
+		<details id="batchbox" style="margin-top:12px"><summary><b>Batch:</b> more scans with the same settings <span class="muted" id="batchcount"></span></summary>
+			<p class="info">Each scan becomes its own job with the material, indexing and resource settings below. Pattern size, pattern center and scan size are read from each scan's own files (its .ang must be next to it). The scan above is included.</p>
+			<textarea id="batchfiles" rows="5" style="width:100%;font-family:monospace" placeholder="one pattern file per line"></textarea>
+			<div class="actions" style="margin-top:6px">
+				<button class="b" id="batchadd">Add files…</button>
+				<button class="b" id="batchfolder">Add all scans in a folder…</button>
+				<button class="b" id="batchclear">Clear</button>
+			</div>
+		</details>
 	</section>
 
 	<section class="card">
@@ -140,7 +150,7 @@
 		</div>
 		<div class="mats" id="matlist"><div class="info" style="padding:10px">Connect to load the master pattern database.</div></div>
 		<div id="matsel"></div>
-		<div class="info">Pick the file for your accelerating voltage. Database files are for 70° sample tilt unless the name says otherwise. Select several for multi-phase scans.</div>
+		<div class="info">Pick the file for your accelerating voltage. Database files are for 70° sample tilt unless the name says otherwise. <b>Multi-phase</b> (e.g. FCC + HCP): select one file per phase, all with the same kV and tilt; each point is indexed as the best matching phase.</div>
 	</section>
 
 	<section class="card">
@@ -161,18 +171,33 @@
 			<label class="chk"><input type="checkbox" id="normed" checked> Normalized correlation</label>
 			<label class="chk"><input type="checkbox" id="gausbckg"> Subtract Gaussian background</label>
 		</div>
-		<div id="pvbox" style="margin-top:14px;border-top:1px solid var(--line, #ddd);padding-top:10px">
-			<div class="info"><b>Pattern preview</b> (on this computer): one Kikuchi pattern of the scan, to see what the averaging and processing above do to it. Updates when you change them.</div>
-			<div class="row" style="gap:14px;align-items:flex-start;flex-wrap:wrap;margin-top:6px">
-				<div><div class="info">Raw pattern</div><img id="rawimg" alt="" style="width:200px;display:block;background:#222"></div>
-				<div><div class="info">Processed, no averaging</div><img id="plainimg" alt="" style="width:200px;display:block;background:#222"></div>
-				<div><div class="info" id="avglabel">Processed, with averaging</div><img id="procimg" alt="" style="width:200px;display:block;background:#222"></div>
+	</section>
+
+	<section class="card">
+		<h3>Preview <span class="muted" style="font-weight:400">(on this computer; updates when you change the settings above)</span></h3>
+		<div class="row" style="gap:16px;align-items:flex-start;flex-wrap:wrap">
+			<div>
+				<div class="info">
+					<select id="mapkind" style="font-size:12px;width:auto;padding:2px 4px"><option value="ipf">IPF-Z map</option><option value="phase">Phase map</option></select>
+					from the .ang · click a point</div>
+				<div style="position:relative;display:inline-block">
+					<img id="ipfimg" alt="" style="width:240px;image-rendering:pixelated;cursor:crosshair;display:block;background:#222">
+					<div id="ipfmark" style="position:absolute;width:9px;height:9px;border:2px solid #fff;outline:1px solid #000;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;display:none"></div>
+				</div>
 			</div>
-			<div class="row" style="gap:10px;margin-top:8px;align-items:flex-end">
-				<label class="f" style="width:90px">Point x<input type="number" id="pvx" value="0" min="0"></label>
-				<label class="f" style="width:90px">Point y<input type="number" id="pvy" value="0" min="0"></label>
-				<div class="info" id="pvinfo">Choose the pattern file to see a preview.</div>
+			<div style="min-width:190px">
+				<div class="info">Phases (fractions as in OIM)</div>
+				<div id="phaselegend" class="info"></div>
+				<div class="info" id="ipfkey" style="margin-top:8px">IPF colors (standard key):<br>cubic: <b style="color:#d22">001</b> <b style="color:#2a2">101</b> <b style="color:#22d">111</b><br>hexagonal: <b style="color:#d22">0001</b> <b style="color:#2a2">2̅1̅1̅0</b> <b style="color:#22d">101̅0</b></div>
 			</div>
+			<div><div class="info">Raw pattern</div><img id="rawimg" alt="" style="width:150px;display:block;background:#222"></div>
+			<div><div class="info">Processed, no averaging</div><img id="plainimg" alt="" style="width:150px;display:block;background:#222"></div>
+			<div><div class="info" id="avglabel">Processed, with averaging</div><img id="procimg" alt="" style="width:150px;display:block;background:#222"></div>
+		</div>
+		<div class="row" style="gap:10px;margin-top:8px">
+			<label class="f" style="width:90px">Point x<input type="number" id="pvx" value="0" min="0"></label>
+			<label class="f" style="width:90px">Point y<input type="number" id="pvy" value="0" min="0"></label>
+			<div class="info" id="pvinfo">Choose the scan files to see a preview.</div>
 		</div>
 	</section>
 
@@ -238,20 +263,41 @@
 <!-- ============================== connection ============================== -->
 <div id="tab-conn" class="hidden">
 	<h2>Connection</h2>
-	<p class="lead">Log in once a day: <b>Log in</b> runs <code>opkssh login kamiak</code>, which opens the WSU Okta page in your browser. After that the app works without further prompts. (Without opkssh, a Terminal window opens for a normal ssh login instead; keep it open.)</p>
+	<p class="lead">Log in once a day: <b>Log in</b> runs <code>opkssh login kamiak</code>, which opens the WSU Okta page in your browser. After that the app works without further prompts. (Without opkssh, a Terminal (Mac) or console (Windows) window opens for a normal ssh login instead.)</p>
 	<section class="card">
 		<div class="actions" style="margin-top:0">
 			<button class="b p" id="login">Log in</button>
 			<button class="b" id="check">Check connection</button>
 			<button class="b" id="logout">Disconnect</button>
+			<button class="b hidden" id="opkinstall" title="Checks for opkssh and downloads it into your user folder if it is missing">Check / install opkssh</button>
 		</div>
 		<pre id="connout" style="margin-top:12px">Not checked yet.</pre>
+	</section>
+	<section class="card hidden" id="opkcard">
+		<h3>WSU login settings for opkssh (Windows)</h3>
+		<p class="lead">opkssh needs WSU's Okta settings for the <code>kamiak</code> provider, stored in <code>%USERPROFILE%\.opk\config.yml</code>.
+		Click <b>Use WSU Kamiak settings</b> (the settings from WSU's <code>install_opkssh_config_windows.bat</code>, built in). Or: download WSU's install script (<code>install_opkssh_mac_or_linux.sh</code>, linked from WSU's Kamiak Quick Start Guide) and import it here; the app takes the settings out of it.
+		A <code>~/.opk/config.yml</code> copied from a Mac or Linux computer where <code>opkssh login kamiak</code> works also does.</p>
+		<pre id="opkstatus">checking…</pre>
+		<div class="actions">
+			<button class="b p" id="opkwsu">Use WSU Kamiak settings (built in)</button>
+			<button class="b" id="opkimport">Import WSU script or config.yml…</button>
+		</div>
+		<details style="margin-top:10px"><summary>Or enter the settings by hand (from WSU / CIRC)</summary>
+			<div class="grid wide" style="margin-top:8px">
+				<label class="f">Issuer <span class="hint">https://… (WSU's Okta address)</span><input type="text" id="opkissuer"></label>
+				<label class="f">Client ID<input type="text" id="opkcid"></label>
+				<label class="f">Client secret <span class="hint">only if WSU gives one</span><input type="text" id="opksecret"></label>
+				<label class="f">Scopes <span class="hint">empty = openid email profile offline_access</span><input type="text" id="opkscopes"></label>
+			</div>
+			<div class="actions"><button class="b" id="opksave">Save login settings</button></div>
+		</details>
 	</section>
 	<section class="card">
 		<h3>Settings</h3>
 		<div class="grid wide">
 			<label class="f">Cluster host<input type="text" data-cfg="host"></label>
-			<label class="f">User name <span class="hint">your WSU/cluster user name (not your Mac name)</span><input type="text" data-cfg="user"></label>
+			<label class="f">User name <span class="hint">your WSU/cluster user name (not your computer login name)</span><input type="text" data-cfg="user"></label>
 			<label class="f">EMSphInx folder on the cluster<input type="text" data-cfg="src"></label>
 			<label class="f">Build folder on the cluster<input type="text" data-cfg="build"></label>
 			<label class="f">Results folder on the cluster <span class="hint">results, logs and namelists, one folder per job</span><input type="text" data-cfg="workdir"></label>
@@ -259,8 +305,10 @@
 			<label class="f">Modules to load<input type="text" data-cfg="modules"></label>
 			<label class="f">GPU partition<input type="text" data-cfg="gpu_partition"></label>
 			<label class="f">Slurm account <span class="hint">only if your cluster needs one</span><input type="text" data-cfg="account"></label>
-			<label class="f">Download results to (this Mac)<input type="text" data-cfg="download_dir"></label>
+			<label class="f">Download results to (this computer)<input type="text" data-cfg="download_dir"></label>
 			<label class="f">opkssh provider <span class="hint">"kamiak" for WSU; empty for plain ssh login</span><input type="text" data-cfg="opk_provider"></label>
+			<label class="f">Upload connections <span class="hint">parallel connections for large files, 1-16 (4 default; 8 is usually the most that still helps)</span><input type="number" min="1" max="16" data-cfg="upload_streams"></label>
+			<label class="f">opkssh program <span class="hint">full path to opkssh (e.g. C:\Users\you\opkssh.exe); empty = find it automatically</span><input type="text" data-cfg="opkssh_path"></label>
 		</div>
 		<div class="actions"><button class="b p" id="savecfg">Save settings</button></div>
 	</section>
@@ -336,6 +384,27 @@ $("login").onclick = () => guard($("login"), async () => {
 	if (r.task) { const t = await followTask(r.task, $("connout"), $("connout")); await checkConn(true); if (t.status === "done") toast("Connected"); }
 	else pollLogin();
 });
+$("opkinstall").onclick = () => guard($("opkinstall"), async () => {
+	const r = await api("opkssh");
+	const t = await followTask(r.task, $("connout"), $("connout"));
+	if (t.status === "done") { toast("opkssh is ready"); await loadCfg(); }
+});
+function showOpk(st) {
+	$("opkstatus").textContent = (st.message ? st.message + "\n" : "") + (st.has_provider
+		? `Ready: ${st.file} has the '${st.provider}' provider. Click Log in.`
+		: st.exists ? `${st.file} exists but has no '${st.provider}' provider yet.` : `Not set up yet (${st.file} doesn't exist).`);
+}
+async function loadOpk() { if (cfg._platform === "win32") showOpk(await api("opkconfig")); }
+$("opkimport").onclick = () => guard($("opkimport"), async () => {
+	const c = await api("choose", {kind: "file", prompt: "Choose WSU's install_opkssh script or an opkssh config.yml"});
+	if (!c.path) return;
+	const st = await api("opkconfig", {file: c.path}); showOpk(st); toast(st.message);
+});
+$("opkwsu").onclick = () => guard($("opkwsu"), async () => { const st = await api("opkconfig", {wsu: true}); showOpk(st); toast(st.message); });
+$("opksave").onclick = () => guard($("opksave"), async () => {
+	const st = await api("opkconfig", {issuer: $("opkissuer").value, client_id: $("opkcid").value, client_secret: $("opksecret").value, scopes: $("opkscopes").value});
+	showOpk(st); toast(st.message);
+});
 $("check").onclick = () => guard($("check"), () => checkConn());
 $("logout").onclick = () => guard($("logout"), async () => { await api("logout"); connected = false; checkConn(true); });
 function pollLogin() {
@@ -347,6 +416,9 @@ function pollLogin() {
 let cfg = {};
 async function loadCfg() {
 	cfg = await api("config");
+	$("opkinstall").classList.toggle("hidden", cfg._platform !== "win32");
+	$("opkcard").classList.toggle("hidden", cfg._platform !== "win32");
+	loadOpk().catch(() => {});
 	document.querySelectorAll("[data-cfg]").forEach((el) => el.value = cfg[el.dataset.cfg] ?? "");
 }
 $("savecfg").onclick = () => guard($("savecfg"), async () => {
@@ -357,7 +429,7 @@ $("savecfg").onclick = () => guard($("savecfg"), async () => {
 
 /* ---------- files ---------- */
 document.querySelectorAll("[data-choose]").forEach((b) => b.onclick = () => guard(b, async () => {
-	const r = await api("choose", {kind: "file", prompt: b.dataset.choose === "patfile" ? "Choose the pattern file" : "Choose the .ang or .osc scan file"});
+	const r = await api("choose", {kind: b.dataset.kind || "file", prompt: b.dataset.kind === "folder" ? "Choose the folder with the pattern images" : b.dataset.choose === "patfile" ? "Choose the pattern file" : "Choose the .ang or .osc scan file"});
 	if (r.path) { $(b.dataset.choose).value = r.path; inspect(); }
 }));
 ["patfile", "angfile"].forEach((id) => $(id).addEventListener("change", inspect));
@@ -371,13 +443,15 @@ async function inspect() {
 		const mark = (...ids) => ids.forEach((id) => { $(id).classList.add("fromfile"); $(id).title = "read from your file"; });
 		["patw", "path", "pcx", "pcy", "pcz", "thetac", "cols", "rows", "xstep", "ystep"].forEach((id) => { $(id).classList.remove("fromfile"); $(id).title = ""; });
 		if (r.angfile) $("angfile").value = r.angfile;
+		if (r.patfile) $("patfile").value = r.patfile;
 		if (r.converted) info.push(`Scan file: ${esc(r.converted)}`);
 		if (r.pattern) {
 			const p = r.pattern;
 			if (p.width) { $("patw").value = p.width; $("path").value = p.height; mark("patw", "path"); autoDelta(); }
-			info.push(`Patterns: <b>${esc(p.format)}</b>` + (p.width ? `, <b>${p.width} × ${p.height}</b> px, <b>${p.count.toLocaleString()}</b> patterns` : " (enter the pattern size below)") + `, ${(p.bytes / 1e6).toFixed(1)} MB`);
+			if (p.images) info.push(`Pattern images: <b>${p.count.toLocaleString()}</b> files named x ${p.xrange[0]}–${p.xrange[1]}, y ${p.yrange[0]}–${p.yrange[1]}. They are packed into one file for the upload and turned into a .up1 on the cluster.`);
+			else info.push(`Patterns: <b>${esc(p.format)}</b>` + (p.width ? `, <b>${p.width} × ${p.height}</b> px, <b>${p.count.toLocaleString()}</b> patterns` : " (enter the pattern size below)") + `, ${(p.bytes / 1e6).toFixed(1)} MB`);
 			$("patdset-wrap").classList.toggle("hidden", !["h5", "hdf", "hdf5", "oh5"].includes(p.format));
-			if (!$("name").value) $("name").value = patfile.split("/").pop().replace(/\.[^.]+$/, "");
+			if (!$("name").value) { const base = $("patfile").value.trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop(); $("name").value = p.images ? base : base.replace(/\.[^.]+$/, ""); }
 		}
 		if (r.ang) {
 			const a = r.ang;
@@ -396,13 +470,14 @@ async function inspect() {
 			if (a.sampletilt !== undefined) g.push(`sample tilt ${a.sampletilt}° (must match the master pattern, usually 70°)`);
 			$("geominfo").innerHTML = g.join(" · ");
 			const need = (hexGrid ? Math.min(...hexGrid) : a.cols) * a.rows;  // EDAX stores hex scans as rows of the shorter length
-			if (r.pattern && r.pattern.count && a.cols && r.pattern.count < need) info.push(`<b style="color:var(--bad)">the pattern file has fewer patterns than scan points</b>`);
+			if (r.pattern && r.pattern.count && a.cols && r.pattern.count < need) info.push(r.pattern.images
+				? `<b>${(need - r.pattern.count).toLocaleString()}</b> scan points have no image: they are indexed as blank patterns`
+				: `<b style="color:var(--bad)">the pattern file has fewer patterns than scan points</b>`);
 		}
 		if (!r.ang) $("geominfo").innerHTML = "<b>No .ang or .osc found next to the patterns</b>: choose it above to fill in the pattern center and scan size.";
 		else $("geominfo").innerHTML = "Highlighted boxes were read from your files. " + $("geominfo").innerHTML;
 		$("fileinfo").innerHTML = info.join("<br>");
-		if (num("cols") && num("rows")) { $("pvx").value = Math.floor(num("cols") / 2); $("pvy").value = Math.floor(num("rows") / 2); }
-		schedulePreview(0);
+		loadIpf();
 	} catch (e) { toast(e.message, true); }
 }
 
@@ -456,6 +531,11 @@ function validate(f) {
 	if (!f.angfile && (!f.cols || !f.rows || !f.xstep)) miss.push("scan size (or an .ang file)");
 	if (!f.masterfiles.length) miss.push("material");
 	if (miss.length) throw new Error("Missing: " + miss.join(", "));
+	if (f.masterfiles.length > 1) {  // EMSphInx: all phases must share the accelerating voltage and sample tilt
+		const key = (m) => { const b = (m.match(/\{([^}]*)\}/) || [, ""])[1]; return [(b.match(/[\d.]+\s*kV/i) || [""])[0], (b.match(/[\d.]+\s*deg/i) || [""])[0]].join(" "); };
+		const keys = new Set(f.masterfiles.map(key));
+		if (keys.size > 1) throw new Error("Multi-phase indexing needs master patterns with the same kV and tilt: " + [...keys].join(" vs ") + ". Pick matching files for each phase.");
+	}
 }
 $("shownml").onclick = () => guard($("shownml"), async () => {
 	const f = form(); if (!f.masterfiles.length) f.masterfiles = ["(material).sht"];
@@ -466,21 +546,79 @@ $("testroi").onclick = () => { $("roi").value = "0, 0, 50, 50"; $("hours").value
 $("submit").onclick = () => guard($("submit"), async () => {
 	if (!connected) throw new Error("Not connected: log in on the Connection page first.");
 	const f = form(); validate(f);
-	const r = await api("submit", f);
+	const more = batchList();
+	const r = more.length ? await api("submit_batch", Object.assign(f, {files: [f.patfile, ...more]})) : await api("submit", f);
 	await followTask(r.task, $("tasklog"), $("task"));
 });
-/* ---------- pattern preview: what NPAR / NLPAR and the processing do to one pattern ---------- */
-let pvTimer = null, pvSeq = 0;
+/* ---------- batch ---------- */
+const batchList = () => $("batchfiles").value.split("\n").map((l) => l.trim()).filter(Boolean);
+function addBatch(paths) {
+	const have = new Set(batchList()), main = $("patfile").value.trim();
+	const add = paths.filter((p) => p && p !== main && !have.has(p));
+	$("batchfiles").value = [...batchList(), ...add].join("\n");
+	updBatch();
+	if (!main && batchList().length) { $("patfile").value = batchList()[0]; $("batchfiles").value = batchList().slice(1).join("\n"); updBatch(); inspect(); }
+}
+function updBatch() {
+	const n = batchList().length;
+	$("batchcount").textContent = n ? `(${n} more, ${n + 1} jobs)` : "";
+	$("submit").textContent = n ? `Upload & submit ${n + 1} jobs` : "Upload & submit";
+}
+$("batchfiles").addEventListener("input", updBatch);
+$("batchadd").onclick = () => guard($("batchadd"), async () => { const r = await api("choose", {kind: "files", prompt: "Choose pattern files"}); addBatch(r.paths || []); });
+$("batchfolder").onclick = () => guard($("batchfolder"), async () => {
+	const c = await api("choose", {kind: "folder", prompt: "Choose a folder with scans"});
+	if (c.path) { const r = await api("listscans", {dir: c.path}); if (!r.paths.length) toast("No pattern files in that folder", true); addBatch(r.paths); }
+});
+$("batchclear").onclick = () => { $("batchfiles").value = ""; updBatch(); };
+
+/* ---------- preview ---------- */
+let ipf = null, pvTimer = null, pvSeq = 0;
+async function loadIpf() {
+	const angfile = $("angfile").value.trim();
+	ipf = null; $("ipfimg").removeAttribute("src"); $("ipfmark").style.display = "none";
+	if (!angfile) return schedulePreview();
+	try {
+		ipf = await api("ipfmap", {angfile});
+		showMap();
+		$("phaselegend").innerHTML = phaseLegend(ipf);
+		$("ipfimg").style.height = Math.round(240 * ipf.height / ipf.width) + "px";
+		$("pvx").value = Math.floor(ipf.patcols / 2); $("pvy").value = Math.floor(ipf.height / 2);
+	} catch (e) { $("pvinfo").textContent = e.message; }
+	schedulePreview();
+}
+// phase legend laid out like OIM Analysis: color, phase, total fraction (all points) and partition fraction (indexed points)
+function phaseLegend(m) {
+	const row = (p) => `<tr><td><span style="display:inline-block;width:12px;height:12px;background:${p.color};border:1px solid #0003"></span></td>`
+		+ `<td title="${esc(p.symmetry)}"><b>${esc(p.name)}</b></td><td>${p.total.toFixed(3)}</td><td>${p.fraction.toFixed(3)}</td></tr>`;
+	return `<table class="plegend"><tr><th></th><th>Phase</th><th>Total</th><th>Partition</th></tr>${m.phases.map(row).join("")}`
+		+ `<tr><td><span style="display:inline-block;width:12px;height:12px;background:#000"></span></td><td>not indexed</td><td>${(m.unindexed || 0).toFixed(3)}</td><td></td></tr></table>`;
+}
+function showMap() { if (ipf) $("ipfimg").src = $("mapkind").value === "phase" ? ipf.phasemap : ipf.image; }
+$("mapkind").onchange = showMap;
+$("ipfimg").onclick = (ev) => {
+	if (!ipf) return;
+	const b = $("ipfimg").getBoundingClientRect();
+	$("pvx").value = Math.min(ipf.patcols - 1, Math.floor((ev.clientX - b.left) / b.width * ipf.width));
+	$("pvy").value = Math.min(ipf.height - 1, Math.floor((ev.clientY - b.top) / b.height * ipf.height));
+	schedulePreview(0);
+};
+function placeMark() {
+	if (!ipf) return;
+	const m = $("ipfmark"); m.style.display = "block";
+	m.style.left = ((num("pvx") + 0.5) / ipf.width * 100) + "%"; m.style.top = ((num("pvy") + 0.5) / ipf.height * 100) + "%";
+}
 function schedulePreview(delay = 350) { clearTimeout(pvTimer); pvTimer = setTimeout(runPreview, delay); }
 async function runPreview() {
 	const f = form();
 	if (!f.patfile) return;
 	const seq = ++pvSeq;
+	placeMark();
 	const avg = {none: "", npar: "NPAR", nlpar: "NLPAR"}[f.average];
 	$("avglabel").textContent = avg ? `Processed, with ${avg}` : "Processed (averaging: none)";
 	$("pvinfo").textContent = "updating…";
 	try {
-		const r = await api("pattern", {patfile: f.patfile, cols: f.cols, rows: f.rows, x: num("pvx") || 0, y: num("pvy") || 0,
+		const r = await api("pattern", {patfile: f.patfile, cols: f.cols, rows: f.rows, xstep: f.xstep, ystep: f.ystep, hexgrid: f.hexgrid, x: num("pvx") || 0, y: num("pvy") || 0,
 			circmask: f.circmask, gausbckg: f.gausbckg, nregions: f.nregions, average: f.average, avg_radius: f.avg_radius, nlpar_lambda: f.nlpar_lambda});
 		if (seq !== pvSeq) return;  // a newer request is on its way
 		$("rawimg").src = r.raw; $("plainimg").src = r.plain; $("procimg").src = r.processed;

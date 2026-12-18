@@ -89,7 +89,10 @@ def ipf_hex(phi1, Phi, phi2):
 # EDAX .ang 'Symmetry' (Laue group) codes
 SYMMETRY = {43: ("cubic", ipf_cubic), 23: ("cubic (low)", ipf_cubic), 62: ("hexagonal", ipf_hex), 6: ("hexagonal (low)", ipf_hex),
 			32: ("trigonal", ipf_hex), 3: ("trigonal (low)", ipf_hex)}
-PHASE_COLORS = [(230, 60, 60), (60, 120, 230), (60, 190, 90), (240, 190, 40), (170, 80, 200), (40, 200, 210)]
+# Phase map colors in the order OIM Analysis gives phases by default (phase 1 red, 2 green, 3 blue, ...);
+# points that aren't indexed stay black, as in OIM.
+PHASE_COLORS = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (0, 255, 255), (255, 0, 255),
+				(255, 128, 0), (128, 0, 255), (0, 128, 0), (128, 128, 128)]
 
 
 def ang_phases(path):
@@ -135,6 +138,7 @@ def ipf_map(ang_path, hdr):
 	nums = sorted(phases)
 	color_fn = {n: SYMMETRY.get(phases[n]["symmetry"], ("other (shown as cubic)", ipf_cubic))[1] for n in nums}
 	count = dict.fromkeys(nums, 0)
+	points = 0  # scan points in the file (indexed or not)
 	px = bytearray(cols * rows * 3)
 	ph = bytearray(cols * rows * 3)
 	with open(ang_path, "r", errors="replace") as f:
@@ -156,6 +160,7 @@ def ipf_map(ang_path, hdr):
 			i = int((x - x0) / dx + 1e-3) if hexg else int(round((x - x0) / dx))
 			if not (0 <= i < cols and 0 <= j < rows):
 				continue
+			points += 1
 			if ci < 0 or (e1 == 4 * math.pi and e2 == 4 * math.pi):  # EDAX marks unindexed points like this
 				continue
 			if num not in color_fn:
@@ -168,10 +173,14 @@ def ipf_map(ang_path, hdr):
 			ph[k:k + 3] = bytes(PHASE_COLORS[nums.index(num) % len(PHASE_COLORS)])
 			count[num] += 1
 	tot = sum(count.values()) or 1
+	points = points or 1
 	img = lambda b: _png(cols, rows, [bytes(b[3 * cols * j:3 * cols * (j + 1)]) for j in range(rows)], True)
 	legend = [{"num": n, "name": phases[n]["name"], "symmetry": SYMMETRY.get(phases[n]["symmetry"], ("other (shown as cubic)",))[0],
-			   "color": "rgb(%d,%d,%d)" % PHASE_COLORS[nums.index(n) % len(PHASE_COLORS)], "fraction": count[n] / float(tot)} for n in nums]
-	res = {"image": img(px), "phasemap": img(ph), "phases": legend, "width": cols, "height": rows}
+			   "color": "rgb(%d,%d,%d)" % PHASE_COLORS[nums.index(n) % len(PHASE_COLORS)],
+			   "fraction": count[n] / float(tot),           # of the indexed points (OIM: partition fraction)
+			   "total": count[n] / float(points)} for n in nums]  # of all scan points (OIM: total fraction)
+	res = {"image": img(px), "phasemap": img(ph), "phases": legend, "width": cols, "height": rows,
+		   "unindexed": (points - sum(count.values())) / float(points)}
 	_IPF_CACHE.clear()
 	_IPF_CACHE[key] = res
 	return res
@@ -448,25 +457,50 @@ def pattern_preview(pat_path, x, y, scan_w, scan_h, opts):
 	w, h, off, bpp, count = info
 	if not scan_w:
 		scan_w, scan_h = count, 1
-	if not (0 <= x < scan_w and 0 <= y < scan_h) or y * scan_w + x >= count:
-		raise RuntimeError("point (%d, %d) is outside the pattern file" % (x, y))
+	with open(pat_path, "rb") as f:
+		return _preview(lambda idx: read_pattern(f, info, idx) if idx < count else None, w, h, x, y, scan_w, scan_h, opts)
+
+
+def pattern_preview_images(folder, imap, w, h, x, y, scan_w, scan_h, opts):
+	"""Same as pattern_preview for a folder of images; imap: {scan index: file name}."""
+	import jpgscan
+
+	def load(idx):
+		if idx not in imap:
+			return None
+		px, size = jpgscan.load_gray(os.path.join(folder, imap[idx]))
+		return px if size == (w, h) else None
+	idx = y * scan_w + x
+	if idx not in imap:
+		near = sorted(imap)[:3]
+		raise RuntimeError("no image for point (%d, %d): %d of the %d scan points have an image%s" % (
+			x, y, len(imap), scan_w * scan_h, (" (e.g. %s is point %d)" % (imap[near[0]], near[0])) if near else ""))
+	px, size = jpgscan.load_gray(os.path.join(folder, imap[idx]))
+	if size != (w, h):
+		raise RuntimeError("%s is %d x %d px, the first image %d x %d" % (imap[idx], size[0], size[1], w, h))
+	return _preview(load, w, h, x, y, scan_w, scan_h, opts)
+
+
+def _preview(read, w, h, x, y, scan_w, scan_h, opts):
+	"""read(scan index) -> pattern pixels, or None where there is no pattern."""
+	if not (0 <= x < scan_w and 0 <= y < scan_h) or read(y * scan_w + x) is None:
+		raise RuntimeError("no pattern at point (%d, %d)" % (x, y))
 	k = max(1, int(math.ceil(max(w, h) / float(PREVIEW_PX))))
 	bw, bh = w // k, h // k
-	with open(pat_path, "rb") as f:
-		def load(i, j):
-			idx = j * scan_w + i
-			if idx >= count:
-				idx = y * scan_w + x
-			return bin_pattern(read_pattern(f, info, idx), w, h, k)
-		raw = load(x, y)
-		mode = opts.get("average", "none")
-		note = []
-		if mode in ("npar", "nlpar"):
-			r = max(1, int(opts.get("avg_radius") or 1))
-			avg, wt = average(load, x, y, scan_w, scan_h, mode, r, float(opts.get("nlpar_lambda") or 0.7))
-			note.append("%s %dx%d, neighbor weight %.1f of %d" % (mode.upper(), 2 * r + 1, 2 * r + 1, wt, (2 * r + 1) ** 2))
-		else:
-			avg = raw
+	center = y * scan_w + x
+
+	def load(i, j):
+		p = read(j * scan_w + i)
+		return bin_pattern(p if p is not None else read(center), w, h, k)
+	raw = load(x, y)
+	mode = opts.get("average", "none")
+	note = []
+	if mode in ("npar", "nlpar"):
+		r = max(1, int(opts.get("avg_radius") or 1))
+		avg, wt = average(load, x, y, scan_w, scan_h, mode, r, float(opts.get("nlpar_lambda") or 0.7))
+		note.append("%s %dx%d, neighbor weight %.1f of %d" % (mode.upper(), 2 * r + 1, 2 * r + 1, wt, (2 * r + 1) ** 2))
+	else:
+		avg = raw
 	cm = int(opts.get("circmask", -1))
 	circ_r = None if cm < 0 else (min(bw, bh) // 2 if cm == 0 else max(1, cm // k))
 	bkg, nreg = bool(opts.get("gausbckg")), int(opts.get("nregions") or 0)
@@ -475,4 +509,4 @@ def pattern_preview(pat_path, x, y, scan_w, scan_h, opts):
 	if k > 1:
 		note.append("shown binned %dx%d (%d x %d px)" % (k, k, bw, bh))
 	return {"raw": png_gray(bw, bh, raw), "processed": png_gray(bw, bh, out), "plain": png_gray(bw, bh, plain), "width": bw, "height": bh,
-			"index": y * scan_w + x, "note": ", ".join(note)}
+			"index": center, "note": ", ".join(note)}
