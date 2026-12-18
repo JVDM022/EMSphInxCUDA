@@ -51,9 +51,9 @@ Everything on the cluster happens over ordinary `ssh`/`scp`. The app is a local 
    - Tick a material (searched in the bundled SHT database) and click **Upload & submit**.
    - Use **Quick test (50 × 50 region)** first to check the settings in a few seconds.
 4. **Jobs** tab:
-   - The status updates by itself while the page is open: every 10 seconds while a job is waiting or running, every minute otherwise. Polling pauses while the window is hidden or another tab is shown.
+   - Watch the status (the list refreshes every 20 seconds while the page is open).
    - **Open** a job to see its log or IPF map, or to download the results. Downloads go to `~/Downloads/EMSphInx/<job>-<id>/`.
-   - The open job's log updates every 5 seconds while the job runs, and once more when it ends. It follows the end of the log. If you scroll up to read, it stays where you are until you scroll back to the bottom. Untick **Live** to stop the updates. **Refresh log** still works.
+   - Click **Refresh log** to see the latest lines of the log.
 
 Where files go on Kamiak:
 
