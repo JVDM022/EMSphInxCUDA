@@ -204,7 +204,10 @@ def read_pattern(f, info, idx):
 	w, h, off, bpp, count = info
 	f.seek(off + idx * w * h * bpp)
 	d = f.read(w * h * bpp)
-	return list(d) if bpp == 1 else list(struct.unpack("<%dH" % (w * h), d))
+	p = list(d) if bpp == 1 else list(struct.unpack("<%dH" % (w * h), d))
+	# EDAX files store the rows bottom-up (IndexEBSD flips them when reading): flip them so the
+	# preview shows the pattern as it is indexed, and as an image of it looks
+	return [v for r in range(h - 1, -1, -1) for v in p[r * w:(r + 1) * w]]
 
 
 def bin_pattern(p, w, h, k):
