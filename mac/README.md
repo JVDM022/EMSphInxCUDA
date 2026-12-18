@@ -42,7 +42,7 @@ Everything on the cluster happens over ordinary `ssh`/`scp`. The app is a local 
    - Click **Log in**. This runs `opkssh login kamiak` and opens the WSU/Okta page in your browser.
    - When it says *Connected*, you are logged in for 24 hours. After that, click **Log in** again.
 2. **Install & update** tab:
-   - Click **Install (first time)**, or later **Update & build**. This clones or pulls EMSphInx into `~/EMSphInx` on Kamiak and builds it in a short job on a camas GPU node (Kamiak only offers the CUDA modules on the GPU nodes).
+   - Click **Install (first time)**, or later **Update & build**. This clones or pulls EMSphInx into `~/EMSphInx` on Kamiak and builds it in a short job on a camas GPU node (Kamiak only offers the CUDA modules on the GPU nodes). An update recompiles only what changed, so it asks Slurm for 5 minutes, which gets through a busy queue sooner. The first build also compiles FFTW and gets 45 minutes. If an update ever runs out of time (TIMEOUT), click **Update & build** again: it continues where it stopped.
    - Optionally, click **Run regression tests (GPU)**. This needs a camas GPU for a few minutes.
 3. **New indexing job** tab:
    - Choose your pattern file. The `.ang` next to it is found automatically. If there is only an OIM
