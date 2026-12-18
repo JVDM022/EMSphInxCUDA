@@ -16,6 +16,10 @@
 #   PATTERNS  about how many patterns each run indexes (default 20000; the first rows of the scan)
 #   AVERAGE   1 to keep the namelist's NPAR / NLPAR averaging (default 0: off, it runs before indexing
 #             and would be timed separately anyway)
+#   PROFILE   1 to also run the first combination (first of BWS, MODES, THREADS, STREAMS) under NVIDIA Nsight
+#             Systems (nsys, part of the CUDA toolkit) and print the GPU time of each step of the pipeline
+#             (FFT, GEMM, peak search, ...); "only" to run just that profile and skip the table, e.g.
+#             sbatch --export=ALL,PROFILE=only,BWS=127,MODES=float,THREADS=20,PATTERNS=5000 perftest.slurm scan.nml
 #
 # The table says, for every run, whether it was limited by the CPU threads preparing patterns
 # (image processing, back projection, spherical harmonic transform) or by the GPU.
@@ -43,6 +47,7 @@ THREADS="${THREADS:-20 40}"
 STREAMS="${STREAMS:-2}"
 PATTERNS="${PATTERNS:-20000}"
 AVERAGE="${AVERAGE:-0}"
+PROFILE="${PROFILE:-0}"
 NCPU="${SLURM_CPUS_PER_TASK:-$(nproc)}"
 
 # modules: the same ones the build used; EMSPHINX_MODULES=none skips this
@@ -109,12 +114,14 @@ run() {  # bw mode threads streams [warmup]
 	if [[ $AVERAGE != 1 ]]; then setnum "$nml" npar 0; setnum "$nml" nlpar 0; fi
 	local args=(--gpu --threads="$th" --gpu-streams="$st")
 	[[ $mode == float ]] && args+=(--gpu-float)
-	local out="$WORK/$tag.log"
-	echo "== $tag: $EXE ${args[*]} $nml" >> "$LOG"
-	( cd "$WORK" && "$EXE" "${args[@]}" "$nml" ) > "$out" 2>&1
+	local out="$WORK/$tag.log" wrap=()
+	[[ ${5:-} == profile ]] && { out="$WORK/$tag-profile.log"; wrap=("$NSYS" profile --trace=cuda --sample=none --cpuctxsw=none --force-overwrite=true -o "$WORK/$tag-profile"); }
+	echo "== $tag: ${wrap[*]} $EXE ${args[*]} $nml" >> "$LOG"
+	( cd "$WORK" && "${wrap[@]}" "$EXE" "${args[@]}" "$nml" ) > "$out" 2>&1
 	local rc=$?
 	cat "$out" >> "$LOG"
 	[[ ${5:-} == warmup ]] && return
+	if [[ ${5:-} == profile ]]; then profile_report "$tag" "$out" $rc; return; fi
 	if [[ $rc -ne 0 ]] || ! grep -q "pat/s)" "$out"; then
 		local why; why="$(grep -v '^\s*$' "$out" | tail -1 | cut -c1-90)"
 		ROWS_OUT+=("$(printf '%4s %-7s %4s %3s  %-60s' "$bw" "$mode" "$th" "$st" "FAILED: ${why:-exit $rc, see $out}")")
@@ -135,14 +142,58 @@ run() {  # bw mode threads streams [warmup]
 	echo "$tag: $rate pat/s ($lim)"
 }
 
+# Nsight Systems: on the PATH, or in the CUDA toolkit nvcc belongs to
+find_nsys() {
+	command -v nsys 2>/dev/null && return
+	local root; root="$(dirname "$(dirname "$(command -v nvcc 2>/dev/null || echo /x/x/x)")")"
+	ls -d "$root"/bin/nsys "$root"/nsight-systems-*/bin/nsys "${CUDA_HOME:-/x}"/bin/nsys "${CUDA_HOME:-/x}"/nsight-systems-*/bin/nsys \
+		/opt/nvidia/nsight-systems/*/bin/nsys 2>/dev/null | sort -V | tail -1
+}
+profile_report() {  # tag log rc
+	local tag=$1 out=$2 rc=$3 rep="$WORK/$1-profile.nsys-rep"
+	[[ -f "$rep" ]] || rep="$WORK/$1-profile.qdrep"  # older nsys
+	local speed last
+	speed="$(grep -m1 's to index' "$out")"
+	[[ $rc -eq 0 && -n "$speed" ]] || speed="FAILED, see $out"
+	PROFILE_OUT+=("Profile of $tag, $NPAT patterns: $speed")
+	if [[ ! -f "$rep" ]]; then
+		last="$(grep -v '^[[:space:]]*$' "$out" | tail -1 | cut -c1-120)"
+		PROFILE_OUT+=("  no profile written: $last")
+		return
+	fi
+	local k="$WORK/$tag-kernels.csv" m="$WORK/$tag-memops.csv" r
+	for r in cuda_gpu_kern_sum gpukernsum; do "$NSYS" stats --report $r --format csv --output - "$rep" > "$k" 2>/dev/null; grep -q "Total Time" "$k" && break; done
+	for r in cuda_gpu_mem_time_sum gpumemtimesum; do "$NSYS" stats --report $r --format csv --output - "$rep" > "$m" 2>/dev/null; grep -q "Total Time" "$m" && break; done
+	local nph summary
+	nph="$(grep -i -m1 '^[[:space:]]*masterfile' "$NML_IN" | grep -o -i '[.]sht' | wc -l)"; (( nph < 1 )) && nph=1
+	summary="$(python3 "$SRC/hpc/gpuprofile.py" "$k" "$m" $(( NPAT * nph )) "$NPAT" 2>&1)"
+	PROFILE_OUT+=("$summary")
+	PROFILE_OUT+=("  profile: $rep - open it in Nsight Systems for the timeline")
+}
+PROFILE_OUT=()
+NSYS=""
+if [[ $PROFILE != 0 ]]; then
+	NSYS="$(find_nsys)"
+	if [[ -n "$NSYS" ]]; then echo "profiling with $NSYS ($("$NSYS" --version 2>/dev/null | head -1))"
+	else echo "PROFILE: nsys (NVIDIA Nsight Systems) not found in the loaded CUDA module, no profile"; PROFILE=0; fi
+fi
+
 # warm up (file cache, GPU start up), not counted
-set -- $BWS; FIRSTBW=$1; set -- $THREADS; FIRSTTH=$1
+set -- $BWS; FIRSTBW=$1; set -- $THREADS; FIRSTTH=$1; set -- $MODES; FIRSTMODE=$1; set -- $STREAMS; FIRSTST=$1
 run "$FIRSTBW" double "$FIRSTTH" 2 warmup
 
-for bw in $BWS; do for mode in $MODES; do for th in $THREADS; do for st in $STREAMS; do
-	run "$bw" "$mode" "$th" "$st"
-done; done; done; done
+if [[ $PROFILE != only ]]; then
+	for bw in $BWS; do for mode in $MODES; do for th in $THREADS; do for st in $STREAMS; do
+		run "$bw" "$mode" "$th" "$st"
+	done; done; done; done
+fi
+[[ $PROFILE != 0 ]] && run "$FIRSTBW" "$FIRSTMODE" "$FIRSTTH" "$FIRSTST" profile
 
+if (( ${#PROFILE_OUT[@]} )); then
+	echo
+	for r in "${PROFILE_OUT[@]}"; do echo "$r"; done
+fi
+(( ${#ROWS_OUT[@]} )) || { echo; echo "full logs: $LOG"; exit 0; }
 echo
 echo "Results ($NPAT patterns each; percentages: share of the summed thread time)"
 printf '%4s %-7s %4s %3s %9s %9s %9s %9s %9s %7s %7s  %s\n' bw mode thr str "pat/s" "CPU prep" "wait GPU" "GPU corr" "GPU refn" "GPU on" "CPU on" "limited by"

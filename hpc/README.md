@@ -230,6 +230,33 @@ CPU bound means more threads (or moving the CPU preparation to the GPU) would ma
 means fast mode and GPU-side changes would. A bandwidth above what the master pattern file holds shows
 as FAILED with the reason.
 
+### GPU profile: where the GPU time goes
+
+With `PROFILE=only` the script indexes one setting under NVIDIA Nsight Systems (`nsys`, part of the
+CUDA toolkit) and prints the GPU time of each step of the pipeline. `PROFILE=1` adds this profile after
+the normal table. A few thousand patterns are enough:
+
+```bash
+sbatch --export=ALL,PROFILE=only,BWS=127,MODES=float,THREADS=20,PATTERNS=5000 ~/EMSphInx/hpc/perftest.slurm ~/emsphinx-scans/myscan/myscan.nml
+```
+
+```
+GPU time by step (summed over the GPU's work queues; 5265 patterns, 10530 correlations = patterns x phases)
+  step                           total ms   share   us / corr.   launches
+  build pattern tables (GN)      ...
+  GEMM (cuBLAS)                  ...
+  scatter into spectrum          ...
+  FFT (cuFFT)                    ...
+  peak search                    ...
+  memset (zeroing spectra)       ...
+  correlation total              ...
+Top kernels:
+  ...
+```
+
+The `.nsys-rep` file in the `perftest-<jobid>` folder opens in the Nsight Systems GUI for the full timeline.
+If the job says nsys was not found, load Kamiak's Nsight Systems module (if it has one) with `EMSPHINX_MODULES`.
+
 ## Running
 
 ```
