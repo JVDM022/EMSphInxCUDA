@@ -77,6 +77,43 @@ namespace emsphinx {
 			//                  Correlation grid construction                     //
 			////////////////////////////////////////////////////////////////////////
 
+			//@brief: layout of the GEMMs that skip systemic zeros of the reference harmonics
+			//@note : \hat{f}^j_m == 0 unless m % nf == 0 (rotational symmetry about z), and with a mirror also unless
+			//        (m + j) % 2 == 0. The CPU Correlator never computes the columns m % nf != 0 (they stay zero) and
+			//        skips the zero terms of the dot products, so the GEMMs are restricted the same way:
+			//          rows   : only m = multiples of nf
+			//          sums   : with a mirror only j with the parity of m, so the rows are split into parity groups q = m % 2
+			//                   (one group when nf is even: every row is even), each GEMM running over j = q, q + 2, ...
+			//        Without a mirror there is a single group summing over all j. The skipped terms are exact zeros, so
+			//        the grid is unchanged up to the order of summation.
+			struct Compact {
+				size_t bw ;//bandwidth
+				size_t nf ;//rotational symmetry (>= 1)
+				bool   mir;//mirror plane in the reference
+
+				EM_HD Compact(const size_t b, const size_t n, const bool m) : bw(b), nf(n > 0 ? n : 1), mir(m) {}
+
+				//@brief: number of parity groups (1 or 2; a group can be empty)
+				EM_HD size_t groups() const {return mir ? 2 : 1;}
+
+				//@brief: first row and row step of group q
+				EM_HD size_t mFirst(const size_t q) const {return !mir ? 0 : (0 == q ? 0 : (nf % 2 == 1 ? nf : bw));}//no odd multiples of an even nf
+				EM_HD size_t mStep (                ) const {return (mir && nf % 2 == 1) ? 2 * nf : nf;}
+
+				//@brief: rows (m values) of group q
+				EM_HD size_t rows(const size_t q) const {const size_t f = mFirst(q); return f >= bw ? 0 : (bw - 1 - f) / mStep() + 1;}
+
+				//@brief: m of row i of group q
+				EM_HD size_t mOf(const size_t q, const size_t i) const {return mFirst(q) + i * mStep();}
+
+				//@brief: number of j values summed in group q, and the j of compact index t
+				EM_HD size_t cols(const size_t q) const {return mir ? (q < bw ? (bw - q + 1) / 2 : 0) : bw;}
+				EM_HD size_t jOf (const size_t q, const size_t t) const {return mir ? q + 2 * t : t;}
+
+				//@brief: first compact index t of group q with j >= k (terms with j < k are systemic zeros of the wigner d)
+				EM_HD size_t tStart(const size_t q, const size_t k) const {return mir ? (k > q ? (k - q + 1) / 2 : 0) : k;}
+			};
+
 			//@brief    : value of the per phase lookup table FM[k][m][j] = \hat{f}^j_m * d^j_{k,m}(pi/2) (zero for j < max(k,m))
 			//@param flm: harmonics of reference function (\hat{f}^j_m at m * bw + j)
 			//@param wig: d^j_{k,m}(pi/2) table from wigner::dTable(bw, wig, true) (d^j_{k,m} at m * bw * bw + k * bw + j)

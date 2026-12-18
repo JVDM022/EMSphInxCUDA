@@ -74,7 +74,7 @@ Real maxAbs(Real const * a, const size_t n) {
 
 //emulate the GPU computation of the (half) real space cross correlation grid
 template <typename Real>
-std::vector<Real> emulateGpuGrid(const size_t bw, std::complex<Real> const * flm, std::complex<Real> const * gln, const size_t nf) {
+std::vector<Real> emulateGpuGrid(const size_t bw, std::complex<Real> const * flm, std::complex<Real> const * gln, const size_t nf, const bool mir = false, const bool compact = false) {
 	const size_t slP = fft::fastSize((uint32_t)(2 * bw - 1));
 	const size_t bwP = slP / 2 + 1;
 	std::vector<Real> wig(bw * bw * bw);
@@ -83,29 +83,58 @@ std::vector<Real> emulateGpuGrid(const size_t bw, std::complex<Real> const * flm
 	gm::Cplx<Real> const * pF = (gm::Cplx<Real> const *)flm;
 	gm::Cplx<Real> const * pG = (gm::Cplx<Real> const *)gln;
 
-	//build FM table (per phase constant)
-	std::vector< gm::Cplx<Real> > fm(bw * bw * bw);
-	for(size_t k = 0; k < bw; k++) for(size_t m = 0; m < bw; m++) for(size_t j = 0; j < bw; j++) fm[(k * bw + m) * bw + j] = gm::fmValue(pF, wig.data(), bw, k, m, j);
-
 	//GEMM + scatter
 	fft::vector< std::complex<Real> > fxc(slP * slP * bwP, std::complex<Real>(0));
 	gm::Cplx<Real>* pFxc = (gm::Cplx<Real>*)fxc.data();
-	std::vector< gm::Cplx<Real> > gn(2 * bw * bw);
-	for(size_t k = 0; k < bw; k++) {
-		for(int s = 0; s < 2; s++) for(size_t n = 0; n < bw; n++) for(size_t j = 0; j < bw; j++) gn[(s * bw + n) * bw + j] = gm::gnValue(pG, wig.data(), bw, k, n, j, s);
-		for(size_t n = 0; n < bw; n++) {
-			for(size_t m = 0; m < bw; m++) {
-				gm::Cplx<Real> v{0, 0}, vnc{0, 0};
-				for(size_t j = k; j < bw; j++) {//GEMM with K = bw - k starting at j = k
-					const gm::Cplx<Real> a = fm[(k * bw + m) * bw + j];
-					const gm::Cplx<Real> b0 = gn[(0 * bw + n) * bw + j];
-					const gm::Cplx<Real> b1 = gn[(1 * bw + n) * bw + j];
-					const gm::Cplx<Real> p0 = gm::cmul(a, b0);
-					const gm::Cplx<Real> p1 = gm::cmul(a, b1);
-					v  .x += p0.x; v  .y += p0.y;
-					vnc.x += p1.x; vnc.y += p1.y;
+	if(!compact) {
+		//build FM table (per phase constant)
+		std::vector< gm::Cplx<Real> > fm(bw * bw * bw);
+		for(size_t k = 0; k < bw; k++) for(size_t m = 0; m < bw; m++) for(size_t j = 0; j < bw; j++) fm[(k * bw + m) * bw + j] = gm::fmValue(pF, wig.data(), bw, k, m, j);
+
+		std::vector< gm::Cplx<Real> > gn(2 * bw * bw);
+		for(size_t k = 0; k < bw; k++) {
+			for(int s = 0; s < 2; s++) for(size_t n = 0; n < bw; n++) for(size_t j = 0; j < bw; j++) gn[(s * bw + n) * bw + j] = gm::gnValue(pG, wig.data(), bw, k, n, j, s);
+			for(size_t n = 0; n < bw; n++) {
+				for(size_t m = 0; m < bw; m++) {
+					gm::Cplx<Real> v{0, 0}, vnc{0, 0};
+					for(size_t j = k; j < bw; j++) {//GEMM with K = bw - k starting at j = k
+						const gm::Cplx<Real> a = fm[(k * bw + m) * bw + j];
+						const gm::Cplx<Real> b0 = gn[(0 * bw + n) * bw + j];
+						const gm::Cplx<Real> b1 = gn[(1 * bw + n) * bw + j];
+						const gm::Cplx<Real> p0 = gm::cmul(a, b0);
+						const gm::Cplx<Real> p1 = gm::cmul(a, b1);
+						v  .x += p0.x; v  .y += p0.y;
+						vnc.x += p1.x; vnc.y += p1.y;
+					}
+					gm::scatterFxc(pFxc, slP, bwP, k, n, m, v, vnc);
 				}
-				gm::scatterFxc(pFxc, slP, bwP, k, n, m, v, vnc);
+			}
+		}
+
+} else {
+		//same layout as the CUDA kernels: compact tables per parity group, GEMMs over j >= k only
+		const gm::Compact cp(bw, nf, mir);
+		for(size_t q = 0; q < cp.groups(); q++) {
+			const size_t nm = cp.rows(q), nj = cp.cols(q);
+			if(0 == nm || 0 == nj) continue;
+			std::vector< gm::Cplx<Real> > fmc(bw * nm * nj), gnc(2 * bw * nj);
+			for(size_t k = 0; k < bw; k++) for(size_t i = 0; i < nm; i++) for(size_t t = 0; t < nj; t++) fmc[(k * nm + i) * nj + t] = gm::fmValue(pF, wig.data(), bw, k, cp.mOf(q, i), cp.jOf(q, t));
+			for(size_t k = 0; k < bw; k++) {
+				for(int s = 0; s < 2; s++) for(size_t n = 0; n < bw; n++) for(size_t t = 0; t < nj; t++) gnc[(s * bw + n) * nj + t] = gm::gnValue(pG, wig.data(), bw, k, n, cp.jOf(q, t), s);
+				const size_t t0 = cp.tStart(q, k);
+				for(size_t n = 0; n < bw; n++) {
+					for(size_t i = 0; i < nm; i++) {
+						gm::Cplx<Real> v{0, 0}, vnc{0, 0};
+						for(size_t t = t0; t < nj; t++) {//GEMM with K = nj - t0
+							const gm::Cplx<Real> a  = fmc[(k * nm + i) * nj + t];
+							const gm::Cplx<Real> p0 = gm::cmul(a, gnc[(0 * bw + n) * nj + t]);
+							const gm::Cplx<Real> p1 = gm::cmul(a, gnc[(1 * bw + n) * nj + t]);
+							v  .x += p0.x; v  .y += p0.y;
+							vnc.x += p1.x; vnc.y += p1.y;
+						}
+						gm::scatterFxc(pFxc, slP, bwP, k, n, cp.mOf(q, i), v, vnc);
+					}
+				}
 			}
 		}
 	}
@@ -155,7 +184,7 @@ void check(const bool ok, const std::string& msg) {
 }
 
 template <typename Real>
-void runCase(const size_t bw, const bool mir, const size_t nf, std::mt19937_64& gen) {
+void runCase(const size_t bw, const bool mir, const size_t nf, std::mt19937_64& gen, const bool gridOnly = false) {
 	std::cout << "bw = " << bw << ", mirror = " << mir << ", nFold = " << nf << '\n';
 	std::vector< std::complex<Real> > flm = randomHarmonics<Real>(bw, mir, nf, gen);
 
@@ -181,6 +210,19 @@ void runCase(const size_t bw, const bool mir, const size_t nf, std::mt19937_64& 
 		std::cout << "\tgrid      rel err: " << rel << '\n';
 		check(rel < 1e-12, "cross correlation grid");
 	}
+	{//GEMMs restricted to the non zero rows / terms (the layout of the CUDA kernels)
+		std::vector<Real> xcC = emulateGpuGrid<Real>(bw, flm.data(), gln.data(), nf, mir, true);
+		Real maxDif = 0;
+		for(size_t i = 0; i < xcC.size(); i++) maxDif = std::max(maxDif, std::fabs(xcC[i] - ref.xc[i]));
+		const Real rel = maxDif / maxAbs(ref.xc.data(), ref.xc.size());
+		std::cout << "\tcompact   rel err: " << rel << '\n';
+		check(rel < 1e-12, "cross correlation grid (compact GEMMs)");
+		const gm::Compact cp(bw, nf, mir);
+		size_t m = 0, t = 0;
+		for(size_t q = 0; q < cp.groups(); q++) {m += cp.rows(q); t += cp.rows(q) * cp.cols(q);}
+		std::cout << "\tcompact   rows " << m << " of " << bw << ", GEMM size " << t << " of " << bw * bw << '\n';
+	}
+	if(gridOnly) return;//symmetric references can have exactly tied peaks, decided by rounding
 
 	//3) peak + neighborhood + interpolation
 	{
@@ -298,6 +340,11 @@ int main() {
 		runCase<double>(bw, true , 4, gen);
 		runCase<double>(bw, false, 3, gen);
 		runCase<double>(bw, true , 6, gen);
+	}
+	std::mt19937_64 gen2(5678);//odd and 2 fold symmetry with a mirror (both parity groups of the compact GEMMs)
+	for(const size_t bw : bws) {
+		runCase<double>(bw, true , 3, gen2, true);
+		runCase<double>(bw, true , 2, gen2, true);
 	}
 	if(0 == failures) {
 		std::cout << "all gpu math checks passed\n";

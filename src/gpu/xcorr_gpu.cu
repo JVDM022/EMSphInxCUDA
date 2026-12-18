@@ -167,47 +167,53 @@ namespace emsphinx {
 			//                               kernels                              //
 			////////////////////////////////////////////////////////////////////////
 
-			//@brief: build FM[k][m][j] = flm[m][j] * d^j_{k,m}(pi/2) for a phase
+			//The GEMMs only cover the rows and terms that can be non zero (gm::Compact): rows m % nf == 0 of the
+			//reference, and with a mirror only the terms j with the parity of m (parity group q of the rows).
+
+			//@brief: build the compact FM table of parity group q: FM[k][i][t] = flm[m][j] * d^j_{k,m}(pi/2), m = mOf(q, i), j = jOf(q, t)
 			template <typename Real>
-			__global__ void buildFmKernel(gm::Cplx<Real> const * flm, Real const * wig, const size_t bw, gm::Cplx<Real> * fm) {
-				const size_t total = bw * bw * bw;
+			__global__ void buildFmKernel(gm::Cplx<Real> const * flm, Real const * wig, const gm::Compact cp, const size_t q, gm::Cplx<Real> * fm) {
+				const size_t nm = cp.rows(q), nj = cp.cols(q);
+				const size_t total = cp.bw * nm * nj;
 				for(size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < total; i += (size_t)gridDim.x * blockDim.x) {
-					const size_t j = i % bw;
-					const size_t m = (i / bw) % bw;
-					const size_t k = i / (bw * bw);
-					fm[i] = gm::fmValue(flm, wig, bw, k, m, j);
+					const size_t t = i % nj;
+					const size_t r = (i / nj) % nm;
+					const size_t k = i / (nj * nm);
+					fm[i] = gm::fmValue(flm, wig, cp.bw, k, cp.mOf(q, r), cp.jOf(q, t));
 				}
 			}
 
-			//@brief: build GN[kk][p][s][n][j] for slices k0 <= k < k0 + kn
+			//@brief: build GN[kk][p][s][n][t] (j = jOf(q, t)) for slices k0 <= k < k0 + kn
 			template <typename Real>
-			__global__ void buildGnKernel(gm::Cplx<Real> const * gln, Real const * wig, const size_t bw, const size_t k0, const size_t kn, const size_t np, gm::Cplx<Real> * gn) {
-				const size_t total = kn * np * 2 * bw * bw;
+			__global__ void buildGnKernel(gm::Cplx<Real> const * gln, Real const * wig, const gm::Compact cp, const size_t q, const size_t k0, const size_t kn, const size_t np, gm::Cplx<Real> * gn) {
+				const size_t bw = cp.bw, nj = cp.cols(q);
+				const size_t total = kn * np * 2 * bw * nj;
 				for(size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < total; i += (size_t)gridDim.x * blockDim.x) {
-					const size_t j  = i % bw;
-					const size_t n  = (i / bw) % bw;
-					const size_t s  = (i / (bw * bw)) % 2;
-					const size_t p  = (i / (bw * bw * 2)) % np;
-					const size_t kk =  i / (bw * bw * 2 * np);
-					gn[i] = gm::gnValue(gln + p * bw * bw, wig, bw, k0 + kk, n, j, (int)s);
+					const size_t t  = i % nj;
+					const size_t n  = (i / nj) % bw;
+					const size_t s  = (i / (nj * bw)) % 2;
+					const size_t p  = (i / (nj * bw * 2)) % np;
+					const size_t kk =  i / (nj * bw * 2 * np);
+					gn[i] = gm::gnValue(gln + p * bw * bw, wig, bw, k0 + kk, n, cp.jOf(q, t), (int)s);
 				}
 			}
 
-			//@brief: scatter GEMM results for slices k0 <= k < k0 + kn into the FFT of the cross correlation
+			//@brief: scatter the GEMM results of parity group q for slices k0 <= k < k0 + kn into the FFT of the cross correlation
 			template <typename Real>
-			__global__ void scatterKernel(gm::Cplx<Real> const * c, const size_t bw, const size_t k0, const size_t kn, const size_t np, const size_t slP, const size_t bwP, gm::Cplx<Real> * fxc) {
-				const size_t total = kn * np * bw * bw;
+			__global__ void scatterKernel(gm::Cplx<Real> const * c, const gm::Compact cp, const size_t q, const size_t k0, const size_t kn, const size_t np, const size_t slP, const size_t bwP, gm::Cplx<Real> * fxc) {
+				const size_t bw    = cp.bw, nm = cp.rows(q);
+				const size_t total = kn * np * bw * nm;
 				const size_t rows  = np * 2 * bw;
 				const size_t vol   = slP * slP * bwP;
 				for(size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < total; i += (size_t)gridDim.x * blockDim.x) {
-					const size_t m  = i % bw;
-					const size_t n  = (i / bw) % bw;
-					const size_t p  = (i / (bw * bw)) % np;
-					const size_t kk =  i / (bw * bw * np);
-					gm::Cplx<Real> const * pc = c + kk * rows * bw;
-					const gm::Cplx<Real> v    = pc[((p * 2 + 0) * bw + n) * bw + m];
-					const gm::Cplx<Real> vncU = pc[((p * 2 + 1) * bw + n) * bw + m];
-					gm::scatterFxc(fxc + p * vol, slP, bwP, k0 + kk, n, m, v, vncU);
+					const size_t r  = i % nm;
+					const size_t n  = (i / nm) % bw;
+					const size_t p  = (i / (nm * bw)) % np;
+					const size_t kk =  i / (nm * bw * np);
+					gm::Cplx<Real> const * pc = c + kk * rows * nm;
+					const gm::Cplx<Real> v    = pc[((p * 2 + 0) * bw + n) * nm + r];
+					const gm::Cplx<Real> vncU = pc[((p * 2 + 1) * bw + n) * nm + r];
+					gm::scatterFxc(fxc + p * vol, slP, bwP, k0 + kk, n, cp.mOf(q, r), v, vncU);
 				}
 			}
 
@@ -394,15 +400,16 @@ namespace emsphinx {
 		template <typename Real>
 		struct DeviceData {
 			struct Phase {
-				DevBuf< gm::Cplx<Real> > fm  ;//FM table (bw^3)
+				DevBuf< gm::Cplx<Real> > fm[2];//compact FM tables of the parity groups (gm::Compact)
 				DevBuf< gm::Cplx<Real> > flm ;//reference harmonics
 				DevBuf< gm::Cplx<Real> > flm2;//reference^2 harmonics (normalized only)
 				DevBuf< gm::Cplx<Real> > mlm ;//window harmonics (normalized only)
 				DevBuf< Real           > rDen;//reciprocal normalization (normalized only)
-				DevBuf< gm::Cplx<float>> fmF ;//single precision FM table (mixed precision only)
+				DevBuf< gm::Cplx<float>> fmF[2];//single precision FM tables (mixed precision only)
 				DevBuf< float          > rDenF;//single precision reciprocal normalization (mixed precision, normalized only)
 				bool                     mir ;
 				int                      nf  ;
+				gm::Compact              cp{0, 1, false};//non zero rows / terms of the GEMMs
 				bool                     norm;
 				Real                     mlm0;//real part of mlm[0]
 			};
@@ -458,12 +465,19 @@ namespace emsphinx {
 					p->rDen.upload(ps.rDen.data(), ps.rDen.size());
 					p->mlm0 = ps.mlm[0].real();
 				}
-				p->fm.resize(bw * bw * bw);
-				buildFmKernel<Real><<<gridFor(bw * bw * bw, 256), 256>>>(p->flm.ptr, d->wig.ptr, bw, p->fm.ptr);
-				check(cudaGetLastError(), "building reference tables");
-				if(d->low) {//tables are built in full precision, then rounded once
-					p->fmF.resize(bw * bw * bw);
-					convert<float, Real>(p->fm.ptr, bw * bw * bw, p->fmF.ptr);
+				p->cp = gm::Compact(bw, (size_t)p->nf, p->mir);
+				for(size_t q = 0; q < p->cp.groups(); q++) {
+					const size_t len = bw * p->cp.rows(q) * p->cp.cols(q);
+					if(0 == len) continue;
+					p->fm[q].resize(len);
+					buildFmKernel<Real><<<gridFor(len, 256), 256>>>(p->flm.ptr, d->wig.ptr, p->cp, q, p->fm[q].ptr);
+					check(cudaGetLastError(), "building reference tables");
+					if(d->low) {//tables are built in full precision, then rounded once
+						p->fmF[q].resize(len);
+						convert<float, Real>(p->fm[q].ptr, len, p->fmF[q].ptr);
+					}
+				}
+				if(d->low) {
 					if(ps.normalized) {
 						p->rDenF.resize(ps.rDen.size());
 						convert<float, Real>(p->rDen.ptr, ps.rDen.size(), p->rDenF.ptr);
@@ -553,14 +567,15 @@ namespace emsphinx {
 
 			//@brief     : compute the cross correlation grid of the spectra with a phase and extract peaks
 			//@param g   : pattern spectra (np * bw * bw)
-			//@param fm  : FM table of the phase
+			//@param cp  : non zero rows / terms of the phase's GEMMs
+			//@param fm  : compact FM tables of the phase (per parity group)
 			//@param wig : wigner table
 			//@param rDen: reciprocal normalization (null for unnormalized correlation)
 			//@param nf  : rotational symmetry of the phase
 			//@param phs : index of the phase
 			//@param nPh : number of phases
 			template <typename Real>
-			void correlatePhase(const DeviceData<Real>& d, gm::Cplx<C> const * g, gm::Cplx<C> const * fm, C const * wig, C const * rDen, const int nf, const size_t phs, const size_t np, const size_t kc, const unsigned int nPrt, cublasHandle_t blas, cudaStream_t strm) {
+			void correlatePhase(const DeviceData<Real>& d, gm::Cplx<C> const * g, const gm::Compact cp, gm::Cplx<C> const * const fm[2], C const * wig, C const * rDen, const int nf, const size_t phs, const size_t np, const size_t kc, const unsigned int nPrt, cublasHandle_t blas, cudaStream_t strm) {
 				const size_t bw   = d.bw;
 				const size_t slP  = d.slP;
 				const size_t bwP  = d.bwP;
@@ -572,21 +587,32 @@ namespace emsphinx {
 				//zero spectra (systemic zeros and zero padding are never written)
 				check(cudaMemsetAsync(fxc.ptr, 0, sizeof(gm::Cplx<C>) * vol * np, strm), "zeroing spectra");
 
-				//build FFT of cross correlation slice by slice
-				for(size_t k0 = 0; k0 < bw; k0 += kc) {
-					const size_t kn = std::min(kc, bw - k0);
-					buildGnKernel<C><<<gridFor(kn * np * 2 * bw * bw, 256), 256, 0, strm>>>(g, wig, bw, k0, kn, np, gn.ptr);
-					check(cudaGetLastError(), "building pattern tables");
-					for(size_t kk = 0; kk < kn; kk++) {
-						const size_t k = k0 + kk;
-						//C^T (m x rows) = FM_k^T (m x j) * GN_k (j x rows), restricted to j >= k (everything below is a systemic zero)
-						check(Lib<C>::gemm(blas, CUBLAS_OP_T, CUBLAS_OP_N, (int)bw, (int)rows, (int)(bw - k),
-						                   fm + k * bw * bw + k, (int)bw,
-						                   gn.ptr + kk * rows * bw + k, (int)bw,
-						                   cm.ptr + kk * rows * bw, (int)bw), "spectra GEMM");
+				//build FFT of cross correlation slice by slice, for each parity group of rows
+				for(size_t q = 0; q < cp.groups(); q++) {
+					const size_t nm = cp.rows(q);
+					const size_t nj = cp.cols(q);
+					if(0 == nm || 0 == nj) continue;
+					for(size_t k0 = 0; k0 < bw; k0 += kc) {
+						const size_t kn = std::min(kc, bw - k0);
+						buildGnKernel<C><<<gridFor(kn * np * 2 * bw * nj, 256), 256, 0, strm>>>(g, wig, cp, q, k0, kn, np, gn.ptr);
+						check(cudaGetLastError(), "building pattern tables");
+						for(size_t kk = 0; kk < kn; kk++) {
+							const size_t k  = k0 + kk;
+							const size_t t0 = cp.tStart(q, k);//terms with j < k are systemic zeros
+							gm::Cplx<C>* ck = cm.ptr + kk * rows * nm;
+							if(t0 >= nj) {//no terms left: the dot products are zero
+								check(cudaMemsetAsync(ck, 0, sizeof(gm::Cplx<C>) * rows * nm, strm), "zeroing empty slice");
+								continue;
+							}
+							//C^T (rows of group x patterns) = FM_k^T (rows x terms) * GN_k (terms x patterns)
+							check(Lib<C>::gemm(blas, CUBLAS_OP_T, CUBLAS_OP_N, (int)nm, (int)rows, (int)(nj - t0),
+							                   fm[q] + k * nm * nj + t0, (int)nj,
+							                   gn.ptr + kk * rows * nj + t0, (int)nj,
+							                   ck, (int)nm), "spectra GEMM");
+						}
+						scatterKernel<C><<<gridFor(kn * np * bw * nm, 256), 256, 0, strm>>>(cm.ptr, cp, q, k0, kn, np, slP, bwP, fxc.ptr);
+						check(cudaGetLastError(), "scattering spectra");
 					}
-					scatterKernel<C><<<gridFor(kn * np * bw * bw, 256), 256, 0, strm>>>(cm.ptr, bw, k0, kn, np, slP, bwP, fxc.ptr);
-					check(cudaGetLastError(), "scattering spectra");
 				}
 
 				//inverse FFT (z and y complex transforms of non zero columns, then real transforms along x for the lower half of euler space)
@@ -734,7 +760,8 @@ namespace emsphinx {
 				convert<float, Real>(I.gln.ptr, nSp, I.pf.gln.ptr, I.strm);
 				for(size_t p = 0; p < nPh; p++) {
 					const typename DeviceData<Real>::Phase& ph = *d.phases[p];
-					I.pf.correlatePhase(d, I.pf.gln.ptr, ph.fmF.ptr, d.wigF.ptr, ph.norm ? ph.rDenF.ptr : nullptr, ph.nf, p, cnt, I.kc, I.nPrt, I.blas, I.strm);
+					gm::Cplx<float> const * fm[2] = {ph.fmF[0].ptr, ph.fmF[1].ptr};
+					I.pf.correlatePhase(d, I.pf.gln.ptr, ph.cp, fm, d.wigF.ptr, ph.norm ? ph.rDenF.ptr : nullptr, ph.nf, p, cnt, I.kc, I.nPrt, I.blas, I.strm);
 				}
 				check(cudaMemcpyAsync(I.pf.hPk.ptr, I.pf.pk.ptr, nPk * sizeof(Peak<float>), cudaMemcpyDeviceToHost, I.strm), "downloading peaks");
 				I.sync();
@@ -745,7 +772,8 @@ namespace emsphinx {
 			} else {
 				for(size_t p = 0; p < nPh; p++) {
 					const typename DeviceData<Real>::Phase& ph = *d.phases[p];
-					I.pd.correlatePhase(d, I.gln.ptr, ph.fm.ptr, d.wig.ptr, ph.rDen.ptr, ph.nf, p, cnt, I.kc, I.nPrt, I.blas, I.strm);
+					gm::Cplx<Real> const * fm[2] = {ph.fm[0].ptr, ph.fm[1].ptr};
+					I.pd.correlatePhase(d, I.gln.ptr, ph.cp, fm, d.wig.ptr, ph.rDen.ptr, ph.nf, p, cnt, I.kc, I.nPrt, I.blas, I.strm);
 				}
 				check(cudaMemcpyAsync(I.pd.hPk.ptr, I.pd.pk.ptr, nPk * sizeof(Peak<Real>), cudaMemcpyDeviceToHost, I.strm), "downloading peaks");
 				I.sync();
