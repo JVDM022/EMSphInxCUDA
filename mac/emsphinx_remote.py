@@ -69,6 +69,7 @@ DEFAULTS = {
 	"opk_provider": "kamiak",               # opkssh provider alias ("opkssh login kamiak"), empty to log in with plain ssh
 	"opkssh_path": "",                      # full path of the opkssh program, empty = search for it
 	"upload_streams": "4",                  # parallel ssh connections for large uploads (1 = one stream)
+	"precision": "double",                  # default for new jobs: "double", or "mixed" (fast mode, --gpu-float)
 }
 
 

@@ -112,9 +112,15 @@ If a scan doesn't convert, export an `.ang` from OIM instead. To convert on the 
 python3 mac/osc2ang.py scan.osc scan.ang
 ```
 
-## Fast mode
+## Fast mode (precision)
 
-**Fast mode** (Resources) computes the cross correlation in single precision, which is about 2×
-faster on the GPU; orientation refinement stays in double precision. See "Fast mode" in
-`hpc/README.md` for the accuracy argument and the checks. It needs EMSphInx on the cluster to be up
-to date (Install & update, Get latest version).
+**Precision** (Resources) chooses how the job runs on the GPU:
+
+- **Double (reference)**: everything in double precision, as in the original EMSphInx.
+- **Fast mode (mixed)**: the cross correlation is computed in single precision, which is about 2×
+  faster on the GPU; spectra and orientation refinement stay in double precision (`--gpu-float`).
+
+The default for new jobs is set on the **Connection** tab ("Default precision for new jobs"); each job
+can still be switched on its own. Jobs run in fast mode say so in the Jobs list. See "Fast mode" in
+`hpc/README.md` for the accuracy argument and the checks. Fast mode needs EMSphInx on the cluster to be
+up to date (Install & update, Get latest version).
