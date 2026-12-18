@@ -97,8 +97,8 @@
 	<section class="card">
 		<h3>1. Scan files</h3>
 		<div class="grid wide">
-			<label class="f">Patterns (.up1, .up2, .ebsp, .h5, or a folder of <i>scan</i>_x#y#.jpg images) <span class="hint">an image folder named like the scan file is found automatically</span>
-				<div class="row"><input type="text" id="patfile" placeholder="C:\data\scan.up1 or C:\data\scan"><button class="b" data-choose="patfile">File…</button><button class="b" data-choose="patfile" data-kind="folder" title="A folder with one image per pattern">Folder…</button></div>
+			<label class="f">Patterns (.up1, .up2, .ebsp, .h5)
+				<div class="row"><input type="text" id="patfile" placeholder="C:\data\scan.up1"><button class="b" data-choose="patfile">File…</button></div>
 			</label>
 			<label class="f">Scan file (.ang or OIM .osc) <span class="hint">scan size and pattern center; found automatically next to the patterns, an .osc is converted to .ang</span>
 				<div class="row"><input type="text" id="angfile" placeholder="/Users/you/data/scan.ang"><button class="b" data-choose="angfile">Choose…</button></div>
@@ -145,7 +145,7 @@
 	<section class="card">
 		<h3>3. Material</h3>
 		<div class="row">
-			<input type="text" id="matsearch" placeholder="Search, e.g. nickel 20kV">
+			<input type="text" id="matsearch" placeholder="Search, e.g. Co, nickel 20kV, Ni3Al">
 			<button class="b" id="matrefresh" title="Reload the list from the cluster">Refresh list</button>
 		</div>
 		<div class="mats" id="matlist"><div class="info" style="padding:10px">Connect to load the master pattern database.</div></div>
@@ -157,7 +157,7 @@
 		<h3>4. Indexing</h3>
 		<div class="grid">
 			<label class="f">Bandwidth <span class="hint">higher: more precise, slower</span>
-				<select id="bw"><option>53</option><option selected>68</option><option>88</option><option>113</option><option>128</option><option>158</option></select></label>
+				<select id="bw"><option>47</option><option>55</option><option>63</option><option>79</option><option>95</option><option selected>127</option><option>191</option><option>207</option><option>255</option></select></label>
 			<label class="f">Pattern averaging
 				<select id="average"><option value="none">None</option><option value="npar">NPAR (plain neighbor mean)</option><option value="nlpar">NLPAR (similarity weighted)</option></select></label>
 			<label class="f avg">Window <select id="avg_radius"><option value="1">3×3</option><option value="2">5×5</option><option value="3" selected>7×7</option></select></label>
@@ -443,7 +443,7 @@ $("savecfg").onclick = () => guard($("savecfg"), async () => {
 
 /* ---------- files ---------- */
 document.querySelectorAll("[data-choose]").forEach((b) => b.onclick = () => guard(b, async () => {
-	const r = await api("choose", {kind: b.dataset.kind || "file", prompt: b.dataset.kind === "folder" ? "Choose the folder with the pattern images" : b.dataset.choose === "patfile" ? "Choose the pattern file" : "Choose the .ang or .osc scan file"});
+	const r = await api("choose", {kind: b.dataset.kind || "file", prompt: b.dataset.choose === "patfile" ? "Choose the pattern file" : "Choose the .ang or .osc scan file"});
 	if (r.path) { $(b.dataset.choose).value = r.path; inspect(); }
 }));
 ["patfile", "angfile"].forEach((id) => $(id).addEventListener("change", inspect));
@@ -462,10 +462,9 @@ async function inspect() {
 		if (r.pattern) {
 			const p = r.pattern;
 			if (p.width) { $("patw").value = p.width; $("path").value = p.height; mark("patw", "path"); autoDelta(); }
-			if (p.images) info.push(`Pattern images: <b>${p.count.toLocaleString()}</b> files named x ${p.xrange[0]}–${p.xrange[1]}, y ${p.yrange[0]}–${p.yrange[1]}. They are packed into one file for the upload and turned into a .up1 on the cluster.`);
-			else info.push(`Patterns: <b>${esc(p.format)}</b>` + (p.width ? `, <b>${p.width} × ${p.height}</b> px, <b>${p.count.toLocaleString()}</b> patterns` : " (enter the pattern size below)") + `, ${(p.bytes / 1e6).toFixed(1)} MB`);
+			info.push(`Patterns: <b>${esc(p.format)}</b>` + (p.width ? `, <b>${p.width} × ${p.height}</b> px, <b>${p.count.toLocaleString()}</b> patterns` : " (enter the pattern size below)") + `, ${(p.bytes / 1e6).toFixed(1)} MB`);
 			$("patdset-wrap").classList.toggle("hidden", !["h5", "hdf", "hdf5", "oh5"].includes(p.format));
-			if (!$("name").value) { const base = $("patfile").value.trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop(); $("name").value = p.images ? base : base.replace(/\.[^.]+$/, ""); }
+			if (!$("name").value) { const base = $("patfile").value.trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop(); $("name").value = base.replace(/\.[^.]+$/, ""); }
 		}
 		if (r.ang) {
 			const a = r.ang;
@@ -484,9 +483,7 @@ async function inspect() {
 			if (a.sampletilt !== undefined) g.push(`sample tilt ${a.sampletilt}° (must match the master pattern, usually 70°)`);
 			$("geominfo").innerHTML = g.join(" · ");
 			const need = (hexGrid ? Math.min(...hexGrid) : a.cols) * a.rows;  // EDAX stores hex scans as rows of the shorter length
-			if (r.pattern && r.pattern.count && a.cols && r.pattern.count < need) info.push(r.pattern.images
-				? `<b>${(need - r.pattern.count).toLocaleString()}</b> scan points have no image: they are indexed as blank patterns`
-				: `<b style="color:var(--bad)">the pattern file has fewer patterns than scan points</b>`);
+			if (r.pattern && r.pattern.count && a.cols && r.pattern.count < need) info.push(`<b style="color:var(--bad)">the pattern file has fewer patterns than scan points</b>`);
 		}
 		if (!r.ang) $("geominfo").innerHTML = "<b>No .ang or .osc found next to the patterns</b>: choose it above to fill in the pattern center and scan size.";
 		else $("geominfo").innerHTML = "Highlighted boxes were read from your files. " + $("geominfo").innerHTML;
@@ -506,9 +503,22 @@ async function loadMaterials(refresh) {
 }
 $("matrefresh").onclick = () => guard($("matrefresh"), () => loadMaterials(true));
 $("matsearch").addEventListener("input", renderMaterials);
+// Search: a word that is an element symbol ("Co", "co", "Ni") matches that pure element only, so "Co" finds
+// alpha and beta cobalt but not Cu, copper, corundum or zircon. Other words ("cobalt", "Ni3Al", "20kV", "A1")
+// match anywhere in the name. A single lower case letter is still treated as text while typing.
+const ELEMENTS = new Set(("H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr " +
+	"Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At " +
+	"Rn Fr Ra Ac Th Pa U Np Pu Am Cm").split(" "));
+function matSearch(q) {
+	const tests = q.split(/\s+/).filter(Boolean).map((w) => {
+		const sym = w[0].toUpperCase() + w.slice(1).toLowerCase();
+		if (ELEMENTS.has(sym) && (w.length === 2 || w !== w.toLowerCase())) return (m) => m.label.split(/\s/)[0] === sym;
+		const t = w.toLowerCase(); return (m) => m.label.toLowerCase().includes(t);
+	});
+	return (m) => tests.every((f) => f(m));
+}
 function renderMaterials() {
-	const words = $("matsearch").value.toLowerCase().split(/\s+/).filter(Boolean);
-	const hits = materials.filter((m) => words.every((w) => m.label.toLowerCase().includes(w))).slice(0, 300);
+	const hits = materials.filter(matSearch($("matsearch").value)).slice(0, 300);
 	$("matlist").innerHTML = hits.length ? hits.map((m) => `<label><input type="checkbox" value="${esc(m.file)}" ${selected.has(m.file) ? "checked" : ""}>${esc(m.label.replace(/\s*\{[^}]*\}\s*$/, ""))}<span class="kv">${esc(m.kv)}</span></label>`).join("")
 		: `<div class="info" style="padding:10px">${materials.length ? "No match." : "No database found on the cluster (Install & update)."}</div>`;
 	$("matlist").querySelectorAll("input").forEach((c) => c.onchange = () => { c.checked ? selected.add(c.value) : selected.delete(c.value); renderSelected(); });

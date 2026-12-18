@@ -464,26 +464,6 @@ def pattern_preview(pat_path, x, y, scan_w, scan_h, opts):
 		return _preview(lambda idx: read_pattern(f, info, idx) if idx < count else None, w, h, x, y, scan_w, scan_h, opts)
 
 
-def pattern_preview_images(folder, imap, w, h, x, y, scan_w, scan_h, opts):
-	"""Same as pattern_preview for a folder of images; imap: {scan index: file name}."""
-	import jpgscan
-
-	def load(idx):
-		if idx not in imap:
-			return None
-		px, size = jpgscan.load_gray(os.path.join(folder, imap[idx]))
-		return px if size == (w, h) else None
-	idx = y * scan_w + x
-	if idx not in imap:
-		near = sorted(imap)[:3]
-		raise RuntimeError("no image for point (%d, %d): %d of the %d scan points have an image%s" % (
-			x, y, len(imap), scan_w * scan_h, (" (e.g. %s is point %d)" % (imap[near[0]], near[0])) if near else ""))
-	px, size = jpgscan.load_gray(os.path.join(folder, imap[idx]))
-	if size != (w, h):
-		raise RuntimeError("%s is %d x %d px, the first image %d x %d" % (imap[idx], size[0], size[1], w, h))
-	return _preview(load, w, h, x, y, scan_w, scan_h, opts)
-
-
 def _preview(read, w, h, x, y, scan_w, scan_h, opts):
 	"""read(scan index) -> pattern pixels, or None where there is no pattern."""
 	if not (0 <= x < scan_w and 0 <= y < scan_h) or read(y * scan_w + x) is None:
