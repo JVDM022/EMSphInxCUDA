@@ -227,14 +227,15 @@
 <!-- ============================== jobs ============================== -->
 <div id="tab-jobs" class="hidden">
 	<h2>Jobs</h2>
-	<p class="lead">Jobs submitted from this app. The list refreshes every 20 seconds while this page is open.</p>
+	<p class="lead">Jobs submitted from this app. While this page is open the status updates by itself (every 10 seconds while a job is waiting or running, every minute otherwise), and an open job's log follows the job live.</p>
 	<section class="card">
 		<div class="actions" style="margin:0 0 10px"><button class="b" id="jobsrefresh">Refresh</button><span class="info" id="jobsinfo"></span></div>
 		<table><thead><tr><th>Job</th><th>ID</th><th>Status</th><th>Time</th><th>Submitted</th><th></th></tr></thead><tbody id="jobrows"></tbody></table>
 	</section>
 	<section class="card hidden" id="jobdetail">
-		<h3 id="jobtitle"></h3>
+		<h3><span id="jobtitle"></span> <span class="state" id="jobstate"></span> <span class="muted" id="jobliveinfo" style="font-size:12px;font-weight:400"></span></h3>
 		<div class="actions" style="margin:0 0 10px">
+			<label class="muted" style="font-size:13px;display:inline-flex;align-items:center;gap:5px;margin-right:6px"><input type="checkbox" id="jlive" checked> Live</label>
 			<button class="b" id="jlog">Refresh log</button>
 			<button class="b" id="jpreview">Show IPF map</button>
 			<button class="b p" id="jdownload">Download results</button>
@@ -657,8 +658,15 @@ async function followTask(id, pre, box) {
 }
 
 /* ---------- jobs ---------- */
-let jobs = [], openJob = null;
+// Live updates: the job list refreshes every 10 s while any job is waiting or running (60 s otherwise), and the open job's
+// log every 5 s while that job is active. Polling pauses while the Jobs page or the window is hidden; no request overlaps
+// another of its kind.
+let jobs = [], openJob = null, jobsBusy = false, logBusy = false, logHold = false, lastJobs = 0, lastLog = 0;
+const DONE = new Set(["COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL", "PREEMPTED", "BOOT_FAIL", "DEADLINE"]);
+const stateOf = (j) => ((j && j.state) || "").split(" ")[0];  // sacct writes e.g. "CANCELLED by 123"
+const isActive = (j) => !!stateOf(j) && !DONE.has(stateOf(j));  // no state known (other cluster, purged from sacct): not polled
 async function refreshJobs() {
+	if (jobsBusy) return; jobsBusy = true;
 	try {
 		const r = await api("jobs");
 		jobs = r.jobs; $("jobsinfo").textContent = r.error ? "Slurm status unavailable: " + r.error.split("\n")[0] : "updated " + new Date().toLocaleTimeString();
@@ -669,26 +677,67 @@ async function refreshJobs() {
 			<td><button class="b" data-open="${esc(j.id)}">Open</button></td></tr>`).join("")
 			: `<tr><td colspan="6" class="muted">No jobs yet.</td></tr>`;
 		$("jobrows").querySelectorAll("[data-open]").forEach((b) => b.onclick = () => openDetail(b.dataset.open));
+		if (openJob) {
+			const now = jobs.find((j) => j.id === openJob.id);
+			if (now) {
+				const was = isActive(openJob);
+				openJob = now; showJobState();
+				if (was && !isActive(now)) loadLog();  // the job just finished: fetch the end of its log once more
+			}
+		}
 	} catch (e) { $("jobsinfo").textContent = e.message; }
+	finally { jobsBusy = false; lastJobs = Date.now(); }
 }
 function fmtStamp(s) { const m = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)/.exec(s || ""); return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}` : (s || ""); }
+function showJobState() {
+	const st = openJob.state || "unknown";
+	$("jobstate").textContent = st + (openJob.elapsed ? " · " + openJob.elapsed : "");
+	$("jobstate").className = "state " + st.split(" ")[0];
+	$("jcancel").classList.toggle("hidden", DONE.has(stateOf(openJob)));
+	$("jobliveinfo").textContent = isActive(openJob) ? ($("jlive").checked ? "· log updates live" : "· live updates off") : "";
+}
 async function openDetail(id) {
 	openJob = jobs.find((j) => j.id === id);
 	$("jobdetail").classList.remove("hidden");
 	$("jobtitle").textContent = `${openJob.name} · job ${openJob.id}`;
+	showJobState();
 	$("ipf").classList.add("hidden");
 	["jpreview", "jdownload"].forEach((b) => $(b).classList.toggle("hidden", openJob.kind !== "index"));
-	loadLog();
+	$("joblog").textContent = "loading…";
+	loadLog(true);
 	$("jobdetail").scrollIntoView({behavior: "smooth"});
 }
-async function loadLog() { try { $("joblog").textContent = (await api("log", {id: openJob.id})).log || "(empty)"; } catch (e) { $("joblog").textContent = e.message; } }
-$("jlog").onclick = () => guard($("jlog"), loadLog);
+async function loadLog(toEnd) {
+	if (!openJob || logBusy || logHold) return; logBusy = true;
+	const id = openJob.id, pre = $("joblog");
+	try {
+		const text = (await api("log", {id})).log || "(empty)";
+		if (!openJob || openJob.id !== id || logHold) return;  // another job was opened meanwhile, or a download writes here
+		// follow the end of the log only if the reader was already there: don't pull them back down while they scroll up
+		const atEnd = toEnd || pre.scrollHeight - pre.scrollTop - pre.clientHeight < 30;
+		if (pre.textContent !== text) { pre.textContent = text; if (atEnd) pre.scrollTop = pre.scrollHeight; }
+	} catch (e) { if (openJob && openJob.id === id) pre.textContent = e.message; }
+	finally { logBusy = false; lastLog = Date.now(); }
+}
+$("jlog").onclick = () => guard($("jlog"), () => loadLog(true));
+$("jlive").onchange = () => { if (openJob) showJobState(); };
 $("jpreview").onclick = () => guard($("jpreview"), async () => { const r = await api("preview", {id: openJob.id}); const im = $("ipf"); im.onload = () => { im.style.width = Math.min(Math.max(im.naturalWidth, 480), im.parentNode.clientWidth - 40) + "px"; }; im.src = r.url + "&token=" + TOKEN; im.classList.remove("hidden"); });
-$("jdownload").onclick = () => guard($("jdownload"), async () => { const r = await api("download", {id: openJob.id}); const t = await followTask(r.task, $("joblog"), $("joblog")); if (t.status === "done") toast("Saved to " + t.result.dir); });
+$("jdownload").onclick = () => guard($("jdownload"), async () => {
+	logHold = true;  // the download's progress uses the log box: keep the live log from overwriting it
+	try { const r = await api("download", {id: openJob.id}); const t = await followTask(r.task, $("joblog"), $("joblog")); if (t.status === "done") toast("Saved to " + t.result.dir); }
+	finally { logHold = false; }
+});
 $("jcancel").onclick = () => guard($("jcancel"), async () => { if (!confirm("Cancel job " + openJob.id + "?")) return; toast((await api("cancel", {id: openJob.id})).message); refreshJobs(); });
-$("jforget").onclick = () => guard($("jforget"), async () => { await api("forget", {id: openJob.id}); $("jobdetail").classList.add("hidden"); refreshJobs(); });
+$("jforget").onclick = () => guard($("jforget"), async () => { await api("forget", {id: openJob.id}); openJob = null; $("jobdetail").classList.add("hidden"); refreshJobs(); });
 $("jobsrefresh").onclick = () => guard($("jobsrefresh"), refreshJobs);
-setInterval(() => { if (current === "jobs" && !document.hidden) refreshJobs(); }, 20000);
+setInterval(() => {
+	if (current !== "jobs" || document.hidden) return;
+	const now = Date.now(), live = jobs.some(isActive);
+	if (now - lastJobs >= (live ? 10000 : 60000)) refreshJobs();
+	if (openJob && isActive(openJob) && $("jlive").checked && !$("jobdetail").classList.contains("hidden") && now - lastLog >= 5000) loadLog();
+}, 1000);
+// back on the page after it was hidden: catch up right away
+document.addEventListener("visibilitychange", () => { if (!document.hidden && current === "jobs") { refreshJobs(); if (openJob && isActive(openJob)) loadLog(); } });
 
 /* ---------- maintenance ---------- */
 document.querySelectorAll("[data-maint]").forEach((b) => b.onclick = () => guard(b, async () => {
