@@ -144,7 +144,7 @@ Because every run is GPU bound, the overall rate shows how fast each GPU works t
 
 **2026-12-19, `b43ce3b`: spread kernel rewrite (+11.5%).** The new profile showed the spread step that came with `6a1d5d4` taking 24.6% of GPU time. It was limited by integer division, not by memory. It's rewritten as a tiled kernel; see section 3. Measured: 4,168.2 patterns/s, against an estimate of about 4,300.
 
-**2026-12-19, next commit: refinement table layout (not measured yet).** Refinement (`evalKernel`, double precision) was 90.5 µs per pattern in the `6a1d5d4` profile, about 13% of GPU time. Each GPU thread works on one (m, n) pair and steps through the degrees j. Each step reads 6 values from the Wigner recursion tables (`pW`, `pB`). Those were stored as [k][m][j], so the 32 threads of a warp read 32 scattered addresses, and the threads were at different j.
+**2026-12-19, `6f3d157`: refinement table layout (not measured yet).** Refinement (`evalKernel`, double precision) was 90.5 µs per pattern in the `6a1d5d4` profile, about 13% of GPU time. Each GPU thread works on one (m, n) pair and steps through the degrees j. Each step reads 6 values from the Wigner recursion tables (`pW`, `pB`). Those were stored as [k][m][j], so the 32 threads of a warp read 32 scattered addresses, and the threads were at different j.
 - The tables are now stored as [j][a][b]. The same values are mirrored over a and b, so neighbouring threads read neighbouring entries.
 - Each warp now starts its j loop at its smallest starting degree, so all its threads are at the same j. A thread skips the degrees before its own start.
 - Every thread does exactly the same arithmetic as before, so the results are bit-identical. `TestGpuMath` checks this: 0 differing values, for derivatives and plain values, with mirrors and 1- to 6-fold symmetry, and with warps of 32, 7 and 1 pairs.
@@ -228,7 +228,7 @@ Candidates, using the `6a1d5d4` profile (µs per correlation unless noted):
 |---|---|---|---|
 | Spread kernel rewrite (done in `b43ce3b`) | 85.3 before | no | +11.5% measured |
 | 1D C2R FFT along m: fold the spread into cuFFT (load callback), or use the 4-fold periodicity for cubic phases | 60.7 | no | moderate; needs a static cuFFT build for callbacks |
-| Refinement: contiguous table layout (done in the commit after `b43ce3b`, not measured yet) | 90.5 per pattern | no (bit-identical) | a few percent (estimate) |
+| Refinement: contiguous table layout (done in `6f3d157`, not measured yet) | 90.5 per pattern | no (bit-identical) | a few percent (estimate) |
 | One batched 2D FFT per batch instead of one launch per pattern | 45.1 | no | small |
 | GN tables, peak search, GEMM, scatter | 98.2 together | no | small each |
 | Coarse search: index at low bandwidth, refine at full bandwidth, with a safety check | | possibly, rarely; needs validation | about 2.5–4× (estimate) |
