@@ -39,42 +39,42 @@ All the full-scan runs below index the same scan with the same settings. Only th
 
 Every full-scan run so far, split by bandwidth. The line in each chart is OIM at that bandwidth's baseline.
 
-**Bandwidth 127.** OIM baseline: the ~750 patterns/s figure. † `0c7e004` was the first GPU run, at bandwidth 158; it's shown here because it's where the tuning started. Times marked (est.) are patterns ÷ patterns/s; those logs had no time line.
+**Bandwidth 127.** OIM baseline: the ~750 patterns/s figure. Times marked (est.) are patterns ÷ patterns/s.
 
 ```mermaid
 xychart-beta
     title "Bandwidth 127: full scan throughput (patterns/s; OIM ~750 as the line)"
-    x-axis ["OIM ~750", "0c7e004 †", "04eaaf3", "e8fbe2f", "6a1d5d4", "b43ce3b", "8134e64"]
+    x-axis ["OIM ~750", "04eaaf3", "e8fbe2f", "6a1d5d4", "b43ce3b", "8134e64"]
     y-axis "patterns / s" 0 --> 6500
-    bar [750, 658, 1171.5, 1249.0, 3739.7, 4168.2, 6050.0]
-    line [750, 750, 750, 750, 750, 750, 750]
+    bar [750, 1171.5, 1249.0, 3739.7, 4168.2, 6050.0]
+    line [750, 750, 750, 750, 750, 750]
 ```
 
 ```mermaid
 xychart-beta
     title "Bandwidth 127: time to index the full scan (s, lower is better)"
-    x-axis ["OIM (est.)", "0c7e004 † (est.)", "04eaaf3", "e8fbe2f", "6a1d5d4", "b43ce3b", "8134e64"]
-    y-axis "seconds" 0 --> 1600
-    bar [1341, 1528, 858.4, 805.1, 268.9, 241.3, 166.2]
+    x-axis ["OIM (est.)", "04eaaf3", "e8fbe2f", "6a1d5d4", "b43ce3b", "8134e64"]
+    y-axis "seconds" 0 --> 1400
+    bar [1341, 858.4, 805.1, 268.9, 241.3, 166.2]
 ```
 
-**Bandwidth 151.** `18582ca` and `8134e64` both ran at bandwidth 151. OIM baseline: 141.6 patterns/s on an RTX 3070 Ti, same scan, same bandwidth.
+**Bandwidth 151.** `18582ca` and `8134e64` both ran at bandwidth 151. † `0c7e004`, the very first GPU run, was at bandwidth 158 (grid side 315 against 308), the closest to 151, so it's shown here as the starting point; its time is patterns ÷ patterns/s (est.), as its log had no time line. OIM baseline: 141.6 patterns/s on an RTX 3070 Ti, same scan, same bandwidth.
 
 ```mermaid
 xychart-beta
     title "Bandwidth 151: full scan throughput (patterns/s; OIM 141.6 as the line)"
-    x-axis ["OIM, RTX 3070 Ti", "18582ca", "8134e64"]
+    x-axis ["OIM, RTX 3070 Ti", "0c7e004 † (bw158)", "18582ca", "8134e64"]
     y-axis "patterns / s" 0 --> 3500
-    bar [141.6, 3175.1, 3223.3]
-    line [141.6, 141.6, 141.6]
+    bar [141.6, 658, 3175.1, 3223.3]
+    line [141.6, 141.6, 141.6, 141.6]
 ```
 
 ```mermaid
 xychart-beta
     title "Bandwidth 151: time to index the full scan (s, lower is better)"
-    x-axis ["OIM, RTX 3070 Ti", "18582ca, 2x H100", "8134e64, 2x H100"]
+    x-axis ["OIM, RTX 3070 Ti", "0c7e004 † (est.)", "18582ca, 2x H100", "8134e64, 2x H100"]
     y-axis "seconds" 0 --> 7500
-    bar [7102, 316.7, 312.0]
+    bar [7102, 1528, 316.7, 312.0]
 ```
 
 ### Full-scan runs
