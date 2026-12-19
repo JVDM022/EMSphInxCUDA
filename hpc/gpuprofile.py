@@ -15,6 +15,7 @@ STEPS = [
 	("build pattern tables (GN)", ("buildgnkernel",)),
 	("GEMM (cuBLAS)", ("gemm", "xmma", "cutlass", "sm90_", "sm80_")),
 	("scatter into spectrum", ("scatterkernel",)),
+	("spread into FFT layout", ("spreadkernel",)),
 	("FFT (cuFFT)", ("fft",)),
 	("peak search", ("peakpartialkernel", "peakfinalkernel")),
 	("refinement", ("evalkernel", "newtonkernel", "valuekernel")),
@@ -78,7 +79,7 @@ def main():
 		s[1] += n
 	total = sum(v[0] for v in steps.values())
 	order = [s for s, _ in STEPS] + ["memset (zeroing spectra)", "copies on the GPU", "copies host <-> GPU", "other kernels"]
-	corr_steps = {s for s, _ in STEPS[:5]} | {"memset (zeroing spectra)"}
+	corr_steps = {s for s, _ in STEPS[:6]} | {"memset (zeroing spectra)"}
 
 	print("GPU time by step (summed over the GPU's work queues; %d patterns, %d correlations = patterns x phases)" % (npat, ncorr))
 	print("  %-28s %10s %7s %12s %10s" % ("step", "total ms", "share", "us / corr.", "launches"))

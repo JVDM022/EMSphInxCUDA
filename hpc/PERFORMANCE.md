@@ -110,6 +110,8 @@ Because every run is GPU bound, the overall rate shows how fast each GPU works t
 
 **2026-12-19, `6a1d5d4`: contiguous FFT layout (2.99×).** The profile below showed the 2D FFT taking 84% of GPU time. It was reading its data with a stride of 129 elements. The non-zero spectrum columns now go into a contiguous buffer, cuFFT transforms them there in one batched call per pattern, and a light kernel spreads them back into the full grid for the last 1D FFT. It's the same FFT on the same numbers, so only the rounding order changes.
 
+**2026-12-19, commit after `6a1d5d4`: spread kernel rewrite (not measured yet).** The new profile showed the spread step that came with `6a1d5d4` taking 24.6% of GPU time. It was limited by integer division, not by memory. It's rewritten as a tiled kernel; see section 3.
+
 ## 3. GPU profile
 
 **Profile of `e8fbe2f`, before the FFT change.** Job 32166464: one H100, bandwidth 127, fast mode, 20 threads, the first 5 rows of the scan (5,265 patterns, 10,530 correlations), 593.9 patterns/s on one GPU (short run, start-up included).
@@ -126,11 +128,33 @@ Because every run is GPU bound, the overall rate shows how fast each GPU works t
 
 The top kernel was the strided 2D FFT, `regular_fft<256…>`: 72.6% of all GPU time on its own (21,060 launches, 10,207 ms). Next came the 1D C2R FFT, `vector_fft_symm_c2r` (10.8%), then the scatter kernel (6.5%). `6a1d5d4` targeted the first.
 
-**Profile of `6a1d5d4`: not run yet.** The breakdown in section 2 implies the GPU now spends about a third as long per correlation (267 µs against 801 µs wall time per GPU), but which step now leads has to come from a new profile. Run:
+**Profile of `6a1d5d4`, after the FFT change.** Job 32166685, same settings: 1,151.8 patterns/s on one GPU (up from 593.9 on the same short run). The 2D FFT dropped from 1,113.7 to 105.8 µs per correlation. The new `spreadKernel` that came with it was listed under "other kernels" because the script didn't know it yet; it's shown as its own step here.
 
-```bash
-cd ~ && sbatch --export=ALL,PROFILE=only,BWS=127,MODES=float,THREADS=20,PATTERNS=5000 ~/EMSphInx/hpc/perftest.slurm ~/emsphinx-scans/S11_R_M_4000x_0p03um_20kev_ana50/S11_R_M_4000x_0p03um_20kev_ana50.nml
-```
+| Step | GPU time | Share | µs per correlation | Launches |
+|---|---|---|---|---|
+| build pattern tables (GN) | 291.4 ms | 8.0% | 27.7 | 1,328 |
+| GEMM (cuBLAS) | 278.3 ms | 7.6% | 26.4 | 21,082 |
+| scatter into spectrum | 172.0 ms | 4.7% | 16.3 | 1,328 |
+| **spread into FFT layout** | **897.9 ms** | **24.6%** | **85.3** | 166 |
+| FFT (cuFFT) | 1,114.0 ms | 30.5% | 105.8 | 31,590 |
+| peak search | 292.8 ms | 8.0% | 27.8 | 332 |
+| memset (zeroing spectra) | 80.3 ms | 2.2% | 7.6 | 583 |
+| refinement | 476.6 ms | 13.1% | 90.5 per pattern | 1,000 |
+| copies host ↔ GPU | 45.7 ms | 1.3% | 8.7 per pattern | 1,021 |
+| correlation total | 3,126.9 ms | 85.7% | 297.0 | |
+| all GPU work | 3,650.4 ms | 100% | | |
+
+The FFT time is now split across three cuFFT kernels: the 1D C2R along m, `vector_fft_symm_c2r` (639.0 ms, 60.7 µs per correlation); the first pass of the 2D FFT, `regular_fft` (284.1 ms); and its second pass, `vector_fft` (190.9 ms).
+
+Compared with the profile before (`e8fbe2f`):
+- Correlation time per correlation fell 4.3×, from 1,289.5 to 297.0 µs.
+- All GPU work fell 3.9×, from about 14,060 ms to 3,650 ms.
+
+**Spread kernel rewrite (the commit after `6a1d5d4`).** The first version of `spreadKernel` used one thread per output element and three 64-bit integer divisions per element. Over the 67 MB grid it writes per correlation, that made it compute bound at 85 µs, when writing 67 MB at the H100's memory speed takes about 35–40 µs (estimate). The new version:
+- has each block read the non-zero columns of 8 rows into shared memory;
+- then writes those rows contiguously, with a few 32-bit additions per element.
+
+A serial CPU emulation of its index math matches the old formula in 504 cases. Those cover grids whose rows don't divide evenly into tiles, tiles that straddle two patterns, and 1- to 33-fold symmetry. Expected gain: about 45–50 µs per correlation, roughly 15% more patterns/s (estimate, not measured yet).
 
 ## 4. Accuracy along the way
 
@@ -160,15 +184,17 @@ With `6a1d5d4` the GPU is still the limit, but the margin is smaller:
 - At bandwidth 127, preparing a pattern on the CPU (image processing, back projection, SHT) runs at about 600 patterns/s per thread. With 20 threads, that puts the CPU ceiling at roughly **12,000 patterns/s** (estimate). The GPU side can get about 3× faster before the CPU becomes the limit.
 - Refinement is now about 11% of the GPU-side thread time (115.7 s against 958.5 s), up from 3%.
 
-Candidates, in the order to try them once the new profile is in:
+Candidates, using the `6a1d5d4` profile (µs per correlation unless noted):
 
-| Candidate | Changes results? | Expected gain |
-|---|---|---|
-| One batched FFT plan per batch, instead of one launch per pattern | no | depends on the new profile |
-| Faster 1D C2R FFT (10.8% before; likely a bigger share now) | no | depends on the new profile |
-| Fuse scatter and spread (scatter was 6.5% before) | no | small to moderate |
-| Coarse search: index at low bandwidth, refine at full bandwidth, with a safety check | possibly, rarely; needs validation | about 2.5–4× (estimate) |
-| Use 4 GPUs | no | about 2× (estimate), but the cluster allows 2 per user |
+| Candidate | Current cost | Changes results? | Expected gain |
+|---|---|---|---|
+| Spread kernel rewrite (done in the commit after `6a1d5d4`, not measured yet) | 85.3 | no | ~15% (estimate) |
+| 1D C2R FFT along m: fold the spread into cuFFT (load callback), or use the 4-fold periodicity for cubic phases | 60.7 | no | moderate; needs a static cuFFT build for callbacks |
+| Refinement (double-precision Wigner evaluation, `evalKernel`) | 90.5 per pattern | no, if kept in double | moderate |
+| One batched 2D FFT per batch instead of one launch per pattern | 45.1 | no | small |
+| GN tables, peak search, GEMM, scatter | 98.2 together | no | small each |
+| Coarse search: index at low bandwidth, refine at full bandwidth, with a safety check | | possibly, rarely; needs validation | about 2.5–4× (estimate) |
+| Use 4 GPUs | | no | about 2× (estimate), but the cluster allows 2 per user |
 
 ## 6. Reproducing a measurement
 

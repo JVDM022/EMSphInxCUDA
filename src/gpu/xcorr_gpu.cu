@@ -222,16 +222,69 @@ namespace emsphinx {
 
 			//@brief: spread the (2D transformed) columns into the layout of the real FFT: fxc[p][k][n][m] = fcol[p][m / nf][k][n]
 			//        for m % nf == 0 and zero for the other m (systemic zeros of the rotational symmetry)
-			//@note : writes every element of fxc (no separate zeroing), m fastest so the writes are contiguous
+			//@note : writes every element of fxc (no separate zeroing). A block handles RB consecutive rows (k, n) of the
+			//        output: it first reads the non zero columns of those rows into shared memory (cols x RB values), then
+			//        each row is written by a warp, m fastest so that the writes are contiguous. Launch with blockDim (32, RB)
+			//        and cols * RB * sizeof(Cplx<Real>) bytes of dynamic shared memory. The index math per written element
+			//        is a few 32 bit additions: integer division (64 bit in particular) is slow on the GPU and made a
+			//        one element per thread version of this kernel compute bound.
+			template <typename Real, unsigned int RB>
+			__global__ void spreadKernel(gm::Cplx<Real> const * fcol, const size_t np, const unsigned int cols, const unsigned int nf, const size_t slP, const unsigned int bwP, gm::Cplx<Real> * fxc) {
+				extern __shared__ __align__(16) unsigned char spreadSmem[];
+				gm::Cplx<Real>* tile = reinterpret_cast<gm::Cplx<Real>*>(spreadSmem);//tile[c * RB + r]
+				const gm::Cplx<Real> zero{0, 0};
+				const size_t       area    = slP * slP;
+				const size_t       rowsTot = np * area;
+				const size_t       tiles   = (rowsTot + RB - 1) / RB;
+				const unsigned int tid     = threadIdx.y * blockDim.x + threadIdx.x;
+				const unsigned int nt      = blockDim.x * blockDim.y;
+				const unsigned int dc      = blockDim.x / nf;//column step per loop over m
+				const unsigned int dr      = blockDim.x % nf;//remainder step per loop over m
+				for(size_t t = blockIdx.x; t < tiles; t += gridDim.x) {
+					const size_t g0 = t * RB;//first output row of the tile
+					const size_t p0 = g0 / area;
+					const size_t r0 = g0 - p0 * area;
+
+					//read the non zero columns of the rows (a tile may straddle two patterns)
+					for(unsigned int idx = tid; idx < cols * RB; idx += nt) {
+						const unsigned int c = idx / RB;
+						const unsigned int r = idx % RB;
+						size_t p  = p0;
+						size_t rr = r0 + r;
+						if(rr >= area) {rr -= area; ++p;}
+						tile[idx] = p < np ? fcol[(p * cols + c) * area + rr] : zero;
+					}
+					__syncthreads();
+
+					//write the rows
+					const size_t g = g0 + threadIdx.y;
+					if(g < rowsTot) {
+						gm::Cplx<Real>* out = fxc + g * bwP;
+						unsigned int c   = threadIdx.x / nf;//m / nf
+						unsigned int rem = threadIdx.x % nf;//m % nf
+						for(unsigned int m = threadIdx.x; m < bwP; m += blockDim.x) {
+							out[m] = 0 == rem ? tile[c * RB + threadIdx.y] : zero;
+							c += dc;
+							rem += dr;
+							if(rem >= nf) {rem -= nf; ++c;}
+						}
+					}
+					__syncthreads();
+				}
+			}
+
+			//@brief: launch spreadKernel with as many rows per block as fit in the shared memory
 			template <typename Real>
-			__global__ void spreadKernel(gm::Cplx<Real> const * fcol, const size_t np, const size_t cols, const size_t nf, const size_t slP, const size_t bwP, gm::Cplx<Real> * fxc) {
-				const size_t area  = slP * slP;
-				const size_t total = np * area * bwP;
-				for(size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < total; i += (size_t)gridDim.x * blockDim.x) {
-					const size_t m   = i % bwP;
-					const size_t row = (i / bwP) % area;
-					const size_t p   =  i / (bwP * area);
-					fxc[i] = (0 == m % nf) ? fcol[(p * cols + m / nf) * area + row] : gm::Cplx<Real>{0, 0};
+			void spreadSpectra(gm::Cplx<Real> const * fcol, const size_t np, const size_t cols, const size_t nf, const size_t slP, const size_t bwP, gm::Cplx<Real> * fxc, cudaStream_t strm) {
+				const size_t rowsTot = np * slP * slP;
+				const size_t lim     = 48 * 1024;//shared memory without opting in
+				const size_t bytes   = sizeof(gm::Cplx<Real>) * cols;
+				if(bytes * 8 <= lim) {
+					spreadKernel<Real, 8><<<gridFor((rowsTot + 7) / 8, 1), dim3(32, 8), bytes * 8, strm>>>(fcol, np, (unsigned int)cols, (unsigned int)nf, slP, (unsigned int)bwP, fxc);
+				} else if(bytes * 4 <= lim) {
+					spreadKernel<Real, 4><<<gridFor((rowsTot + 3) / 4, 1), dim3(32, 4), bytes * 4, strm>>>(fcol, np, (unsigned int)cols, (unsigned int)nf, slP, (unsigned int)bwP, fxc);
+				} else {
+					spreadKernel<Real, 1><<<gridFor(rowsTot, 1), dim3(32, 1), bytes, strm>>>(fcol, np, (unsigned int)cols, (unsigned int)nf, slP, (unsigned int)bwP, fxc);
 				}
 			}
 
@@ -648,7 +701,7 @@ namespace emsphinx {
 					const cufftResult e2 = Lib<C>::execC2C(p2, fcol.ptr + p * cols * area);
 					if(CUFFT_SUCCESS != e2) check(e2, ("2D inverse FFT (pattern " + std::to_string(p) + " of " + std::to_string(np) + ")").c_str());
 				}
-				spreadKernel<C><<<gridFor(np * vol, 256), 256, 0, strm>>>(fcol.ptr, np, cols, (size_t)nf, slP, bwP, fxc.ptr);
+				spreadSpectra<C>(fcol.ptr, np, cols, (size_t)nf, slP, bwP, fxc.ptr, strm);
 				check(cudaGetLastError(), "spreading spectra");
 				for(size_t p = 0; p < np; p++) {
 					const cufftResult e1 = Lib<C>::execC2R(c2r, fxc.ptr + p * vol, xc.ptr + p * xStr);
