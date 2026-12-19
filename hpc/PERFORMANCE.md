@@ -13,7 +13,8 @@ This page records how fast the GPU indexer is on a real scan and how it got ther
 | Limit | GPU bound: both GPUs busy 100% of the time |
 | Accuracy | GPU regression ALL PASSED on this commit (section 4) |
 | Search | full search at the full bandwidth; no coarse search, no shortcuts |
-| Newest build (`18582ca`, periodic grid) | at bandwidth 151: **3,175.1 patterns/s** (316.7 s), 4.8× the first run at bandwidth 158 and about 4.2× OIM. Not yet run on the full scan at 127; its profile shows 1.40× less GPU kernel time than `b43ce3b` (section 3) |
+| Newest build (`8134e64`, periodic grid) | at bandwidth 151: **3,223.3 patterns/s** (312.0 s), 4.9× the first run at bandwidth 158. Not yet run on the full scan at 127; its profile shows 1.40× less GPU kernel time than `b43ce3b` (section 3) |
+| Compared with OIM at the same bandwidth (151) | OIM on an RTX 3070 Ti: 141.6 patterns/s, about 2 hours. EMSphInx on 2 × H100: 312.0 s, about **22.8×** faster, on much faster hardware (section 2) |
 
 ## 1. Test setup
 
@@ -38,11 +39,11 @@ All the full-scan runs below index the same scan with the same settings. Only th
 
 ```mermaid
 xychart-beta
-    title "Full scan throughput (patterns/s, higher is better; OIM ~750 also shown as a line)"
-    x-axis ["OIM (reported)", "0c7e004 (bw158)", "04eaaf3", "e8fbe2f", "6a1d5d4", "b43ce3b", "18582ca (bw151)"]
+    title "Full scan throughput (patterns/s, higher is better; OIM ~750 shown as a line)"
+    x-axis ["OIM", "OIM 151", "0c7e004", "04eaaf3", "e8fbe2f", "6a1d5d4", "b43ce3b", "18582ca", "8134e64"]
     y-axis "patterns / s" 0 --> 4500
-    bar [750, 658, 1171.5, 1249.0, 3739.7, 4168.2, 3175.1]
-    line [750, 750, 750, 750, 750, 750, 750]
+    bar [750, 141.6, 658, 1171.5, 1249.0, 3739.7, 4168.2, 3175.1, 3223.3]
+    line [750, 750, 750, 750, 750, 750, 750, 750, 750]
 ```
 
 ```mermaid
@@ -51,6 +52,16 @@ xychart-beta
     x-axis ["OIM (est.)", "04eaaf3", "e8fbe2f", "6a1d5d4", "b43ce3b"]
     y-axis "seconds" 0 --> 1400
     bar [1341, 858.4, 805.1, 268.9, 241.3]
+```
+
+Bandwidths: OIM 151 (RTX 3070 Ti) and `18582ca`, `8134e64` at 151; `0c7e004` at 158; the rest at 127. "OIM" is the earlier ~750 patterns/s figure (settings not recorded).
+
+```mermaid
+xychart-beta
+    title "Bandwidth 151, same scan: time to index (s, lower is better)"
+    x-axis ["OIM, RTX 3070 Ti", "18582ca, 2x H100", "8134e64, 2x H100"]
+    y-axis "seconds" 0 --> 7500
+    bar [7102, 316.7, 312.0]
 ```
 
 ### Full-scan runs
@@ -62,13 +73,16 @@ xychart-beta
 | 2026-12-18 | `e8fbe2f` | skip guaranteed zeros in the GEMMs (`691c998`) | 127 | 20 | 805.1 s | 1,249.0 | **+6.6%** | 1.67× |
 | 2026-12-19 | `6a1d5d4` | 2D FFTs on contiguous data | 127 | 20 | 268.9 s | 3,739.7 | **+199% (2.99×)** | 4.99× |
 | 2026-12-19 | `b43ce3b` | tiled spread kernel | 127 | 40 ² | 241.3 s | 4,168.2 | **+11.5%** | 5.56× |
-| 2026-12-19 | `18582ca` | periodic grid along m (`1e42e38`) and the refinement layout (`6f3d157`, since reverted) | 151 | 40 | 316.7 s | 3,175.1 | bandwidth 151: no earlier run to compare; 4.83× the first run at 158 | 4.23× |
+| 2026-12-19 | `18582ca` | periodic grid along m (`1e42e38`) and the refinement layout (`6f3d157`, since reverted) | 151 | 40 | 316.7 s | 3,175.1 | bandwidth 151: no earlier run to compare; 4.83× the first run at 158 | 22.4× ⁴ |
+| 2026-12-19 | `8134e64` | refinement layout reverted (`e9ea1e4`) | 151 | 20 | 312.0 s | 3,223.3 | **+1.5%** over `18582ca` (refinement 199.3 → 178.4 s) | 22.8× ⁴ |
 
 ¹ Reported by the user; the pasted log had no time line. The `0c7e004` run used bandwidth 158 and 40 threads, so it isn't directly comparable with the bandwidth-127 runs. A bandwidth-158 grid (315³) holds about 1.9× as many points as a bandwidth-127 grid (256³).
 
 ² 40 threads instead of 20. The run is GPU bound and the CPU threads were busy only 17% of the time, so the extra threads should account for little of the gain; a 20-thread run would confirm.
 
-³ Against OIM's reported ~750 patterns/s; see the next section for what that number does and doesn't cover.
+³ Bandwidth 127 and 158 rows: against OIM's earlier reported ~750 patterns/s, whose settings aren't recorded; see "Compared with OIM".
+
+⁴ Against OIM on the same scan at the same bandwidth (151) on an RTX 3070 Ti: 141.6 patterns/s. Different GPUs; see "Compared with OIM".
 
 ### Where the gain over the first run came from
 
@@ -84,49 +98,52 @@ The bandwidth change isn't free. Bandwidth 127 uses fewer spherical harmonics, a
 
 ### Compared with OIM
 
-EDAX OIM is the indexing software these scans are usually run with. OIM's run here was **spherical indexing on a GPU**, built on EMsoft code (as reported by the user), so it's the same family of algorithm as EMSphInx. That makes the speed comparison much more meaningful than a comparison with Hough indexing would be. The only OIM figure so far is **about 750 patterns/s**. The OIM version, its bandwidth and other settings, and its GPU aren't recorded yet, so treat the comparison as a guide, not a controlled benchmark.
+EDAX OIM is the indexing software these scans are usually run with. OIM's run here was **spherical indexing on a GPU**, built on EMsoft code (as reported by the user), so it's the same family of algorithm as EMSphInx. That makes the speed comparison much more meaningful than a comparison with Hough indexing would be.
 
-| | OIM (reported) | EMSphInx GPU, `b43ce3b` |
+There are two OIM figures, both reported by the user:
+- **Same scan, bandwidth 151, on an NVIDIA RTX 3070 Ti: 141.6 patterns/s, about 2 hours.** The two numbers agree: 1,005,615 ÷ 141.6 ≈ 7,100 s ≈ 1.97 h. This is the like-for-like comparison.
+- An earlier figure of about 750 patterns/s, with bandwidth, GPU and settings not recorded. The bandwidth 127 rows are compared with it, as a guide only.
+
+| | OIM, bandwidth 151 | EMSphInx GPU, `8134e64`, bandwidth 151 |
 |---|---|---|
-| Method | spherical indexing on a GPU, EMsoft based | spherical indexing: full SO(3) cross correlation at bandwidth 127, then Newton refinement |
-| Patterns/s | ~750 | 4,168.2 |
-| This scan (1,005,615 patterns) | ~1,341 s, about 22 min (estimate: patterns ÷ 750) | 241.3 s to index, 266 s with NPAR averaging |
-| Speed relative to OIM | 1× | about **5.6×** |
-| Bandwidth | not recorded | 127 |
-| GPU | not recorded | 2 × H100 PCIe 80 GB |
-| CPU | not recorded | 20–40 cores (Kamiak `camas`) |
+| Method | spherical indexing on a GPU, EMsoft based | spherical indexing: full SO(3) cross correlation, then Newton refinement |
+| Scan | S11, 1,005,615 patterns | the same |
+| Patterns/s | 141.6 | 3,223.3 |
+| Time for the scan | about 2 h (≈ 7,100 s) | 312.0 s to index, 338 s with NPAR averaging |
+| Speed relative to OIM | 1× | about **22.8×** |
+| GPU | 1 × RTX 3070 Ti (8 GB, about 0.6 TB/s memory bandwidth, spec sheet) | 2 × H100 PCIe 80 GB (about 2.0 TB/s each, spec sheet) |
 | Pattern averaging | not recorded | NPAR 7 × 7 |
 
 When EMSphInx passed OIM:
 - `0c7e004` at bandwidth 158 was a little slower than OIM (0.88×).
-- From `04eaaf3` on, at bandwidth 127, every GPU run has been faster than OIM: 1.56× at first, now 5.56×.
+- From `04eaaf3` on, at bandwidth 127, every GPU run has been faster than the ~750 figure: 1.56× at first, then 5.56×.
+- At the same bandwidth (151) against OIM on the 3070 Ti: 22.4× (`18582ca`) and 22.8× (`8134e64`).
 
-**Hardware matters here.** Two data-center H100s are likely much faster hardware than a typical OIM workstation GPU. Part of the 5.6× may be hardware rather than software. A fair comparison needs the OIM GPU model, and ideally both programs on comparable hardware, or results reported per GPU and per unit of GPU memory bandwidth.
+**Hardware matters here.** The OIM run had one RTX 3070 Ti; EMSphInx had two H100s. By spec sheet, the two H100s have about 6.6× the memory bandwidth of the 3070 Ti and far more memory, and this workload is mostly limited by memory traffic (FFTs, spread, peak search). Scaled by memory bandwidth alone, 22.8× would be roughly 3.5× (estimate, not a measurement). For a fair software comparison, run EMSphInx on the 3070 Ti machine (the CUDA build supports it), or run OIM on an H100. Even on one H100 the result would be about 11× if the two GPUs share the work evenly, as they do here (estimate).
 
 **The confidence index may not be comparable.** EMSphInx writes its cross-correlation value into the CI column of the `.ang` file. How OIM fills CI for spherical indexing isn't recorded here; if it isn't the same quantity, the two CI maps can't be compared number for number. Orientation maps can always be compared, for example by misorientation between the two maps point by point.
 
-To make this a fair benchmark, record for the OIM run:
+Still to record for the OIM run:
 - the OIM version;
-- the spherical indexing settings: bandwidth, refinement, pattern size or binning, and averaging;
-- the computer: GPU model, CPU and cores;
-- the time for this same S11 scan;
+- the other spherical indexing settings: refinement, pattern size or binning, and averaging;
+- the CPU and core count;
 - what OIM writes into the CI column.
 
 ### How the time was spent in each run
 
 The indexer prints this breakdown at the end of every job. The seconds are summed over all CPU threads. Each thread prepares a pattern on the CPU, waits for a free GPU engine, then waits for the GPU's results.
 
-| | `0c7e004` bw158, 40 thr | `04eaaf3` | `e8fbe2f` | `6a1d5d4` | `b43ce3b`, 40 thr | `18582ca` bw151, 40 thr |
-|---|---|---|---|---|---|---|
-| CPU: process + back project + SHT | 3,263.4 s (5.3%) | 1,648.8 s (9.6%) | 1,677.8 s (10.4%) | 1,650.6 s (30.7%) | 1,661.5 s (17.2%) | 2,511.8 s (19.9%) |
-| waiting for a free GPU engine | 51,649.0 s (84.6%) | 12,073.0 s (70.4%) | 11,190.1 s (69.5%) | 2,646.1 s (49.2%) | 7,008.8 s (72.7%) | 8,871.8 s (70.1%) |
-| GPU: cross correlation + peaks | 5,916.8 s (9.7%) | 3,317.5 s (19.3%) | 3,103.8 s (19.3%) | 958.5 s (17.8%) | 847.9 s (8.8%) | 1,065.8 s (8.4%) |
-| GPU: refinement | 190.6 s (0.3%) | 114.3 s (0.7%) | 114.9 s (0.7%) | 115.7 s (2.2%) | 115.6 s (1.2%) | 199.3 s (1.6%) |
-| read patterns, peak interpolation, assemble | 4.0 s | 3.8 s | 6.9 s | 3.9 s | 4.5 s | 4.5 s |
-| GPU engines busy | 100% | 100% | 100% | 100% | 100% | 100% |
-| CPU threads busy preparing patterns | 5% | 10% | 10% | 31% | 17% | 20% |
+| | `0c7e004` bw158, 40 thr | `04eaaf3` | `e8fbe2f` | `6a1d5d4` | `b43ce3b`, 40 thr | `18582ca` bw151, 40 thr | `8134e64` bw151 |
+|---|---|---|---|---|---|---|---|
+| CPU: process + back project + SHT | 3,263.4 s (5.3%) | 1,648.8 s (9.6%) | 1,677.8 s (10.4%) | 1,650.6 s (30.7%) | 1,661.5 s (17.2%) | 2,511.8 s (19.9%) | 2,504.2 s (40.2%) |
+| waiting for a free GPU engine | 51,649.0 s (84.6%) | 12,073.0 s (70.4%) | 11,190.1 s (69.5%) | 2,646.1 s (49.2%) | 7,008.8 s (72.7%) | 8,871.8 s (70.1%) | 2,481.3 s (39.8%) |
+| GPU: cross correlation + peaks | 5,916.8 s (9.7%) | 3,317.5 s (19.3%) | 3,103.8 s (19.3%) | 958.5 s (17.8%) | 847.9 s (8.8%) | 1,065.8 s (8.4%) | 1,067.8 s (17.1%) |
+| GPU: refinement | 190.6 s (0.3%) | 114.3 s (0.7%) | 114.9 s (0.7%) | 115.7 s (2.2%) | 115.6 s (1.2%) | 199.3 s (1.6%) | 178.4 s (2.9%) |
+| read patterns, peak interpolation, assemble | 4.0 s | 3.8 s | 6.9 s | 3.9 s | 4.5 s | 4.5 s | 3.8 s |
+| GPU engines busy | 100% | 100% | 100% | 100% | 100% | 100% | 100% |
+| CPU threads busy preparing patterns | 5% | 10% | 10% | 31% | 17% | 20% | 40% |
 
-All six runs are GPU bound: the GPUs never wait for the CPU. The CPU's own work stayed the same (about 1,650 s at bandwidth 127, about 600 patterns/s per thread). With 20 threads, the time spent waiting on the GPU fell by 4.6× from `04eaaf3` to `6a1d5d4`. The `b43ce3b` run had 40 threads, so more of them sat waiting (7,008.8 s); its waiting time isn't comparable with the 20-thread runs.
+All seven runs are GPU bound: the GPUs never wait for the CPU. The CPU's own work stayed the same (about 1,650 s at bandwidth 127, about 600 patterns/s per thread; about 2,500 s at bandwidth 151, about 400 patterns/s per thread). With 20 threads, the time spent waiting on the GPU fell by 4.6× from `04eaaf3` to `6a1d5d4`. The `b43ce3b` run had 40 threads, so more of them sat waiting (7,008.8 s); its waiting time isn't comparable with the 20-thread runs.
 
 ### GPU throughput per device
 
@@ -140,6 +157,7 @@ Because every run is GPU bound, the overall rate shows how fast each GPU works t
 | `6a1d5d4` | 127 | 1,870 | 267 µs |
 | `b43ce3b` | 127 | 2,084 | 240 µs |
 | `18582ca` | 151 | 1,588 | 315 µs |
+| `8134e64` | 151 | 1,612 | 310 µs |
 
 ### Changes, in order
 
@@ -167,7 +185,7 @@ Because every run is GPU bound, the overall rate shows how fast each GPU works t
 **2026-12-19, `6f3d157`: refinement table layout (slower, reverted).** Refinement (`evalKernel`, double precision) was 90.5 µs per pattern in the `6a1d5d4` profile.
 - **The change:** the Wigner recursion tables were stored so that neighbouring GPU threads read neighbouring entries, and each warp's loop over the degree j was aligned. The results were bit-identical (checked by `TestGpuMath`).
 - **Measured** (profile of `18582ca`): refinement got **slower**, from 91.2 to 100.1 µs per pattern (+10%). The table reads were apparently not the bottleneck; the extra per-sequence state and loop bookkeeping probably cost more than the reads saved.
-- **Reverted** in `e9ea1e4`.
+- **Reverted** in `e9ea1e4`. On the full scan at bandwidth 151, refinement thread time went back down from 199.3 to 178.4 s (`8134e64`).
 
 **2026-12-19, `1e42e38`: periodic grid along m (GPU kernel time −29%).** With an n-fold axis, only the orders m that are multiples of n are non-zero, so the correlation grid repeats every L = slP / gcd(n, slP) points along the third Euler angle. At bandwidth 127 that's 64 of 256 points for Co beta (4-fold) and 128 of 256 for Co alpha (6-fold).
 - The spread step, the last real FFT and the peak search now work on one period instead of the whole axis.
@@ -264,6 +282,29 @@ The real FFT along m now runs as two plans: length 128 for Co alpha, `vector_fft
 
 Refinement went up 10% (100.1 against 91.2 µs per pattern) because of the refinement layout change in the same build; that change is reverted. Refinement (22%) is now the largest single step, followed by the GN tables (12%), the 2D FFT (`regular_fft` 11.7% and `vector_fft` 7.9%) and the GEMMs (11.5%).
 
+**Profile at bandwidth 151 (`8134e64`).** Job 32168000: same settings except bandwidth 151 (grid side 308): **1,119.9 patterns/s** on one GPU. This is the reference profile for bandwidth 151; it can't be compared step for step with the bandwidth 127 profiles above.
+
+| Step | GPU time | Share | µs per correlation | Launches |
+|---|---|---|---|---|
+| build pattern tables (GN) | 502.3 ms | 12.4% | 47.7 | 1,660 |
+| GEMM (cuBLAS) | 544.8 ms | 13.5% | 51.7 | 25,066 |
+| scatter into spectrum | 289.2 ms | 7.2% | 27.5 | 1,660 |
+| spread into FFT layout | 265.1 ms | 6.6% | 25.2 | 166 |
+| **FFT (cuFFT)** | **1,274.1 ms** | **31.5%** | **121.0** | 31,590 |
+| peak search | 184.7 ms | 4.6% | 17.5 | 332 |
+| refinement | 725.9 ms | 18.0% | 137.9 per pattern | 1,056 |
+| other kernels (cuFFT `preprocess_kernel`) | 254.5 ms | 6.3% | 48.3 per pattern | 5,265 |
+| correlation total | 3,060.3 ms | 75.7% | 290.6 | |
+| all kernels | about 4,043 ms | 100% | about 768 µs per pattern | |
+
+Where the FFT time goes at bandwidth 151:
+- The 2D FFT over the 308 × 308 planes (`regular_fft<308>`, two passes): 865.2 ms, 82.2 µs per correlation. At 127 it was 45 µs on 256 × 256. The planes are 1.45× bigger, and 308 = 2² · 7 · 11 is a less efficient FFT size than 256.
+- The real FFT along m over one period. At side 308 the periods are L = 77 for Co beta (4-fold) and L = 154 for Co alpha (6-fold).
+  - Co beta, L = 77 (odd): one kernel, `regular_fft_c2r<77>`, 134.2 ms, 25.5 µs per correlation.
+  - Co alpha, L = 154 (even): very likely run by cuFFT as a complex length-77 transform (`regular_fft<77>`, 274.6 ms) plus a separate pass over the data (`preprocess_kernel`, 254.5 ms). Together that's about 100 µs per correlation, 4× the cost of the odd length. This is a reading of the kernel names and launch counts (5,265 each, one per pattern per phase), not confirmed in the timeline.
+
+Refinement at 151 is 137.9 µs per pattern, against 91.2 at 127. Refinement work grows roughly with the cube of the bandwidth, (151/127)³ ≈ 1.7, so this is in line.
+
 ## 4. Accuracy along the way
 
 A speed change only counts if the results stay the same. Latest full GPU regression run on camas, 2026-12-19, on the build of `18582ca` (`hpc/regress.slurm`, ALL PASSED). It covers the GPU layout changes: the contiguous FFT (`6a1d5d4`), the tiled spread kernel (`b43ce3b`) and the periodic grid (`1e42e38`). The same run was ALL PASSED on `b43ce3b`. Every number matches the previous run on 2026-12-18, which was on a build from before `6a1d5d4`:
@@ -292,7 +333,7 @@ With `6a1d5d4` the GPU is still the limit, but the margin is smaller:
 - At bandwidth 127, preparing a pattern on the CPU (image processing, back projection, SHT) runs at about 600 patterns/s per thread. With 20 threads, that puts the CPU ceiling at roughly **12,000 patterns/s** (estimate). The GPU side can get about 3× faster before the CPU becomes the limit.
 - Refinement is now about 11% of the GPU-side thread time (115.7 s against 958.5 s), up from 3%.
 
-Candidates, using the `18582ca` profile (µs per correlation unless noted):
+Candidates, using the `18582ca` profile at 127 and the `8134e64` profile at 151 (µs per correlation unless noted):
 
 | Candidate | Current cost | Changes results? | Expected gain |
 |---|---|---|---|
@@ -300,6 +341,8 @@ Candidates, using the `18582ca` profile (µs per correlation unless noted):
 | Periodic grid along m (done in `1e42e38`): transform, spread and search one period (64 of 256 for Co beta, 128 of 256 for Co alpha) | spread + C2R + peak 140.7 → 50.4 | same orientations up to symmetry; regression passes | 1.40× less GPU kernel time measured |
 | Refinement: contiguous table layout (`6f3d157`) | 91.2 → 100.1 per pattern | no (bit-identical) | slower, reverted |
 | Refinement: other approaches (fewer Newton iterations, precomputed sqrt tables, a different thread layout) | 91.2 per pattern, now 22% | no, if kept in double | unknown; needs study |
+| Co alpha real FFT at 151 (length 154 run as 77 + a preprocess pass): compute it a different way, or choose a grid side whose periods are faster FFT sizes (for example 320: periods 80 and 160) | about 100 for Co alpha (bandwidth 151) | a different side length changes the grid slightly; a different method for 154 doesn't | up to about 10% at bandwidth 151 (estimate) |
+| 2D FFT size at 151: 308 = 2² · 7 · 11; a side of 320 (2⁶ · 5) has 8% more points but may transform faster | 82.2 (bandwidth 151) | grid changes slightly | unknown; needs a test |
 | One batched 2D FFT per batch instead of one launch per pattern | 45.1 | no | small |
 | GN tables, GEMM, scatter | 70.8 together | no | small each |
 | Coarse search: index at low bandwidth, refine at full bandwidth, with a safety check | | possibly, rarely; needs validation | about 2.5–4× (estimate) |
