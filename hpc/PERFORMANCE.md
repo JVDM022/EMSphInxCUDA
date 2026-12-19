@@ -40,7 +40,7 @@ All the full-scan runs below index the same scan with the same settings. Only th
 ```mermaid
 xychart-beta
     title "Full scan throughput (patterns/s, higher is better; OIM ~750 shown as a line)"
-    x-axis ["OIM", "OIM 151", "0c7e004", "04eaaf3", "e8fbe2f", "6a1d5d4", "b43ce3b", "18582ca", "8134e64"]
+    x-axis ["OIM", "OIM *", "0c7e004 †", "04eaaf3", "e8fbe2f", "6a1d5d4", "b43ce3b", "18582ca *", "8134e64 *"]
     y-axis "patterns / s" 0 --> 4500
     bar [750, 141.6, 658, 1171.5, 1249.0, 3739.7, 4168.2, 3175.1, 3223.3]
     line [750, 750, 750, 750, 750, 750, 750, 750, 750]
@@ -54,7 +54,7 @@ xychart-beta
     bar [1341, 858.4, 805.1, 268.9, 241.3]
 ```
 
-Bandwidths: OIM 151 (RTX 3070 Ti) and `18582ca`, `8134e64` at 151; `0c7e004` at 158; the rest at 127. "OIM" is the earlier ~750 patterns/s figure (settings not recorded).
+**\* = bandwidth 151. Note: `18582ca` and `8134e64` are both at bandwidth 151**, like the OIM 151 run (RTX 3070 Ti). † `0c7e004` is at 158; the rest are at 127, so the bandwidth 151 bars are lower because of the bigger grid, not slower code. "OIM" is the earlier ~750 patterns/s figure (settings not recorded).
 
 ```mermaid
 xychart-beta
@@ -65,6 +65,8 @@ xychart-beta
 ```
 
 ### Full-scan runs
+
+**Note: `18582ca` and `8134e64` both ran at bandwidth 151.** Compare them with each other and with OIM at 151, not with the bandwidth 127 rows.
 
 | Date | Commit | What changed | bw | Threads | Time to index | Patterns/s | Change | vs OIM ³ |
 |---|---|---|---|---|---|---|---|---|
