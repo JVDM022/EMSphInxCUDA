@@ -158,7 +158,7 @@ A serial CPU emulation of its index math matches the old formula in 504 cases. T
 
 ## 4. Accuracy along the way
 
-A speed change only counts if the results stay the same. Latest full GPU regression run on camas, 2026-12-18 (`hpc/regress.slurm`, ALL PASSED, on a build from before `6a1d5d4`):
+A speed change only counts if the results stay the same. Latest full GPU regression run on camas, 2026-12-19, on `b43ce3b` (`hpc/regress.slurm`, ALL PASSED). It covers both GPU layout changes, the contiguous FFT (`6a1d5d4`) and the tiled spread kernel (`b43ce3b`). Every number matches the previous run on 2026-12-18, which was on a build from before `6a1d5d4`:
 
 | Check | Result |
 |---|---|
@@ -175,7 +175,7 @@ Along the way:
 - Building the Wigner tables directly in float overflowed at bandwidth 150. Fast mode builds them in double and rounds once.
 - `691c998` and `6a1d5d4` pass `TestGpuMath`, which emulates the new GPU data layout on the CPU and compares it with the reference correlation (max relative error 8e-16).
 
-**Still to do for `6a1d5d4`:** the GPU regression run on camas (**Run regression tests (GPU)** in the app, or `sbatch hpc/regress.slurm`).
+Run the GPU regression after every GPU change: **Run regression tests (GPU)** in the app, or `sbatch hpc/regress.slurm`.
 
 ## 5. Where the time goes now and what's next
 
