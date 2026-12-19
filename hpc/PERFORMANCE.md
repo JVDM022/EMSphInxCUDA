@@ -70,28 +70,33 @@ xychart-beta
 
 ### Compared with OIM
 
-EDAX OIM is the indexing software these scans are usually run with. The only OIM figure so far is the user's report of **about 750 patterns/s**. The OIM version, the indexing method and its settings, and the computer it ran on aren't recorded yet. So treat the comparison as a guide, not a controlled benchmark.
+EDAX OIM is the indexing software these scans are usually run with. OIM's run here was **spherical indexing on a GPU**, built on EMsoft code (as reported by the user), so it's the same family of algorithm as EMSphInx. That makes the speed comparison much more meaningful than a comparison with Hough indexing would be. The only OIM figure so far is **about 750 patterns/s**. The OIM version, its bandwidth and other settings, and its GPU aren't recorded yet, so treat the comparison as a guide, not a controlled benchmark.
 
 | | OIM (reported) | EMSphInx GPU, `b43ce3b` |
 |---|---|---|
+| Method | spherical indexing on a GPU, EMsoft based | spherical indexing: full SO(3) cross correlation at bandwidth 127, then Newton refinement |
 | Patterns/s | ~750 | 4,168.2 |
 | This scan (1,005,615 patterns) | ~1,341 s, about 22 min (estimate: patterns ÷ 750) | 241.3 s to index, 266 s with NPAR averaging |
 | Speed relative to OIM | 1× | about **5.6×** |
-| Hardware | not recorded | 2 × H100 PCIe, 20–40 CPU cores (Kamiak `camas`) |
-| Method | not recorded | spherical indexing: full SO(3) cross correlation at bandwidth 127, then Newton refinement |
+| Bandwidth | not recorded | 127 |
+| GPU | not recorded | 2 × H100 PCIe 80 GB |
+| CPU | not recorded | 20–40 cores (Kamiak `camas`) |
 | Pattern averaging | not recorded | NPAR 7 × 7 |
 
 When EMSphInx passed OIM:
 - `0c7e004` at bandwidth 158 was a little slower than OIM (0.88×).
 - From `04eaaf3` on, at bandwidth 127, every GPU run has been faster than OIM: 1.56× at first, now 5.56×.
 
-**The confidence index isn't comparable.** EMSphInx writes its cross-correlation value into the CI column of the `.ang` file. That's a different quantity from OIM's voting-based CI, so the two CI maps can't be compared number for number. Compare orientation maps (IPF, phase) instead, for example by misorientation between the two maps point by point.
+**Hardware matters here.** Two data-center H100s are likely much faster hardware than a typical OIM workstation GPU. Part of the 5.6× may be hardware rather than software. A fair comparison needs the OIM GPU model, and ideally both programs on comparable hardware, or results reported per GPU and per unit of GPU memory bandwidth.
+
+**The confidence index may not be comparable.** EMSphInx writes its cross-correlation value into the CI column of the `.ang` file. How OIM fills CI for spherical indexing isn't recorded here; if it isn't the same quantity, the two CI maps can't be compared number for number. Orientation maps can always be compared, for example by misorientation between the two maps point by point.
 
 To make this a fair benchmark, record for the OIM run:
 - the OIM version;
-- the indexing method (Hough, or dictionary or spherical indexing if licensed) and its settings (binning, Hough resolution, number of bands);
-- the computer (CPU, cores, GPU if used);
-- the time for this same S11 scan.
+- the spherical indexing settings: bandwidth, refinement, pattern size or binning, and averaging;
+- the computer: GPU model, CPU and cores;
+- the time for this same S11 scan;
+- what OIM writes into the CI column.
 
 ### How the time was spent in each run
 
