@@ -167,7 +167,7 @@ Because every run is GPU bound, the overall rate shows how fast each GPU works t
 **2026-12-19, `6f3d157`: refinement table layout (slower, reverted).** Refinement (`evalKernel`, double precision) was 90.5 µs per pattern in the `6a1d5d4` profile.
 - **The change:** the Wigner recursion tables were stored so that neighbouring GPU threads read neighbouring entries, and each warp's loop over the degree j was aligned. The results were bit-identical (checked by `TestGpuMath`).
 - **Measured** (profile of `18582ca`): refinement got **slower**, from 91.2 to 100.1 µs per pattern (+10%). The table reads were apparently not the bottleneck; the extra per-sequence state and loop bookkeeping probably cost more than the reads saved.
-- **Reverted** in the commit after `18582ca`.
+- **Reverted** in `e9ea1e4`.
 
 **2026-12-19, `1e42e38`: periodic grid along m (GPU kernel time −29%).** With an n-fold axis, only the orders m that are multiples of n are non-zero, so the correlation grid repeats every L = slP / gcd(n, slP) points along the third Euler angle. At bandwidth 127 that's 64 of 256 points for Co beta (4-fold) and 128 of 256 for Co alpha (6-fold).
 - The spread step, the last real FFT and the peak search now work on one period instead of the whole axis.
