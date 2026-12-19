@@ -14,7 +14,7 @@ This page records how fast the GPU indexer is on a real scan and how it got ther
 | Accuracy | GPU regression ALL PASSED on `18582ca`, which has the same GPU correlation code (section 4) |
 | Search | full search at the full bandwidth; no coarse search, no shortcuts |
 | Same build at bandwidth 151 | **3,223.3 patterns/s** (312.0 s), 4.9× the first run at bandwidth 158 |
-| Compared with OIM at the same bandwidth (151) | OIM on an RTX 3070 Ti: 141.6 patterns/s, about 2 hours. EMSphInx on 2 × H100: 312.0 s, about **22.8×** faster, on much faster hardware (section 2) |
+| Compared with OIM at the same bandwidth (151) | OIM on an RTX 3070 Ti: 166.4 patterns/s, 100.68 min. EMSphInx on 2 × H100: 312.0 s, about **19.4×** faster, on much faster hardware (section 2) |
 
 ## 1. Test setup
 
@@ -58,15 +58,15 @@ xychart-beta
     bar [1341, 858.4, 805.1, 268.9, 241.3, 166.2]
 ```
 
-**Bandwidth 151.** `18582ca` and `8134e64` both ran at bandwidth 151. † `0c7e004`, the very first GPU run, was at bandwidth 158 (grid side 315 against 308), the closest to 151, so it's shown here as the starting point; its time is patterns ÷ patterns/s (est.), as its log had no time line. OIM baseline: 141.6 patterns/s on an RTX 3070 Ti, same scan, same bandwidth.
+**Bandwidth 151.** `18582ca` and `8134e64` both ran at bandwidth 151. † `0c7e004`, the very first GPU run, was at bandwidth 158 (grid side 315 against 308), the closest to 151, so it's shown here as the starting point; its time is patterns ÷ patterns/s (est.), as its log had no time line. OIM baseline: 166.4 patterns/s on an RTX 3070 Ti, same scan, same bandwidth.
 
 ```mermaid
 xychart-beta
-    title "Bandwidth 151: full scan throughput (patterns/s; OIM 141.6 as the line)"
+    title "Bandwidth 151: full scan throughput (patterns/s; OIM 166.4 as the line)"
     x-axis ["OIM, RTX 3070 Ti", "0c7e004 † (bw158)", "18582ca", "8134e64"]
     y-axis "patterns / s" 0 --> 3500
-    bar [141.6, 658, 3175.1, 3223.3]
-    line [141.6, 141.6, 141.6, 141.6]
+    bar [166.4, 658, 3175.1, 3223.3]
+    line [166.4, 166.4, 166.4, 166.4]
 ```
 
 ```mermaid
@@ -74,7 +74,7 @@ xychart-beta
     title "Bandwidth 151: time to index the full scan (s, lower is better)"
     x-axis ["OIM, RTX 3070 Ti", "0c7e004 † (est.)", "18582ca, 2x H100", "8134e64, 2x H100"]
     y-axis "seconds" 0 --> 7500
-    bar [7102, 1528, 316.7, 312.0]
+    bar [6040.8, 1528, 316.7, 312.0]
 ```
 
 ### Full-scan runs
@@ -92,14 +92,14 @@ Every full-scan run, grouped by bandwidth. Each run is compared only with runs a
 | 2026-12-19 | `b43ce3b` | tiled spread kernel | 127 | 40 ² | 241.3 s | 4,168.2 | **+11.5%** | 3.56× | 5.56× |
 | 2026-12-19 | `8134e64` | periodic grid along m (`1e42e38`); refinement layout reverted (`e9ea1e4`) | 127 | 40 | 166.2 s | 6,050.0 | **+45.1%** | 5.16× | 8.07× |
 
-**Bandwidth 151** (with the first run, at 158 ¹). OIM baseline: 141.6 patterns/s on an RTX 3070 Ti, same scan, bandwidth 151.
+**Bandwidth 151** (with the first run, at 158 ¹). OIM baseline: 166.4 patterns/s on an RTX 3070 Ti, same scan, bandwidth 151.
 
-| Date | Commit | What changed | bw | Threads | Time to index | Patterns/s | vs previous run | vs first run (`0c7e004`) | vs OIM (141.6) ³ |
+| Date | Commit | What changed | bw | Threads | Time to index | Patterns/s | vs previous run | vs first run (`0c7e004`) | vs OIM (166.4) ³ |
 |---|---|---|---|---|---|---|---|---|---|
-| | OIM | spherical indexing on a GPU, EMsoft based, 1 × RTX 3070 Ti (reported) | 151 | | ~7,102 s (about 2 h) | 141.6 | | | 1× |
-| 2026-12-18 | `0c7e004` | GPU port with fast mode | 158 ¹ | 40 | ~1,528 s (est.) | 658 | first run | 1× | 4.65× |
-| 2026-12-19 | `18582ca` | contiguous FFTs, tiled spread, periodic grid, zero skipping; refinement layout (`6f3d157`, since reverted) | 151 | 40 | 316.7 s | 3,175.1 | **4.83×** | 4.83× | 22.4× |
-| 2026-12-19 | `8134e64` | refinement layout reverted (`e9ea1e4`) | 151 | 20 | 312.0 s | 3,223.3 | **+1.5%** (refinement 199.3 → 178.4 s) | 4.90× | 22.8× |
+| | OIM | spherical indexing on a GPU, EMsoft based, 1 × RTX 3070 Ti (reported) | 151 | | 6,040.8 s (100.68 min) ⁴ | 166.4 | | | 1× |
+| 2026-12-18 | `0c7e004` | GPU port with fast mode | 158 ¹ | 40 | ~1,528 s (est.) | 658 | first run | 1× | 3.95× |
+| 2026-12-19 | `18582ca` | contiguous FFTs, tiled spread, periodic grid, zero skipping; refinement layout (`6f3d157`, since reverted) | 151 | 40 | 316.7 s | 3,175.1 | **4.83×** | 4.83× | 19.1× |
+| 2026-12-19 | `8134e64` | refinement layout reverted (`e9ea1e4`) | 151 | 20 | 312.0 s | 3,223.3 | **+1.5%** (refinement 199.3 → 178.4 s) | 4.90× | 19.4× |
 
 ¹ `0c7e004` ran at bandwidth 158 (grid side 315), the closest of the runs to 151 (side 308, about 6% fewer points), so it's in this group. Its patterns/s was reported by the user; the log had no time line, so its time is patterns ÷ patterns/s.
 
@@ -107,9 +107,11 @@ Every full-scan run, grouped by bandwidth. Each run is compared only with runs a
 
 ³ Different GPUs: OIM ran on one RTX 3070 Ti, EMSphInx on two H100s. See "Compared with OIM".
 
+⁴ OIM indexed 1,005,138 points, 477 fewer than EMSphInx's 1,005,615; the speeds are compared as patterns/s.
+
 ### Where the gain over the first run came from
 
-At about the same bandwidth, the code made the GPU indexer **4.90× faster**: from 658 patterns/s for the first run (`0c7e004`, bandwidth 158) to 3,223.3 for `8134e64` at 151. Against OIM at 151 (141.6 patterns/s), that's from 4.65× to 22.8×.
+At about the same bandwidth, the code made the GPU indexer **4.90× faster**: from 658 patterns/s for the first run (`0c7e004`, bandwidth 158) to 3,223.3 for `8134e64` at 151. Against OIM at 151 (166.4 patterns/s), that's from 3.95× to 19.4×.
 
 There's no change to the indexing code between `0c7e004` and `04eaaf3`; only the app changed. So, across bandwidths, the gain from the first run to `8134e64` at bandwidth 127 (6,050.0 patterns/s, 9.2×) splits into two parts:
 
@@ -126,7 +128,7 @@ The bandwidth change isn't free. Bandwidth 127 uses fewer spherical harmonics, a
 EDAX OIM is the indexing software these scans are usually run with. OIM's run here was **spherical indexing on a GPU**, built on EMsoft code (as reported by the user), so it's the same family of algorithm as EMSphInx. That makes the speed comparison much more meaningful than a comparison with Hough indexing would be.
 
 There are two OIM figures, both reported by the user:
-- **Same scan, bandwidth 151, on an NVIDIA RTX 3070 Ti: 141.6 patterns/s, about 2 hours.** The two numbers agree: 1,005,615 ÷ 141.6 ≈ 7,100 s ≈ 1.97 h. This is the like-for-like comparison.
+- **Same scan, bandwidth 151, on an NVIDIA RTX 3070 Ti: 1,005,138 points, 166.4 patterns/s, 100.68 min in total.** The numbers agree: 1,005,138 ÷ 166.4 ≈ 6,041 s ≈ 100.7 min. This is the like-for-like comparison. OIM indexed 477 fewer points than EMSphInx (1,005,615), so the comparison uses patterns/s.
 - An earlier figure of about 750 patterns/s, with bandwidth, GPU and settings not recorded. The bandwidth 127 runs are compared with it, as a guide only.
 
 The first run (`0c7e004`, bandwidth 158) is compared with OIM at 151.
@@ -135,17 +137,18 @@ The first run (`0c7e004`, bandwidth 158) is compared with OIM at 151.
 |---|---|---|
 | Method | spherical indexing on a GPU, EMsoft based | spherical indexing: full SO(3) cross correlation, then Newton refinement |
 | Scan | S11, 1,005,615 patterns | the same |
-| Patterns/s | 141.6 | 3,223.3 |
-| Time for the scan | about 2 h (≈ 7,100 s) | 312.0 s to index, 338 s with NPAR averaging |
-| Speed relative to OIM | 1× | about **22.8×** |
+| Points indexed | 1,005,138 | 1,005,615 |
+| Patterns/s | 166.4 | 3,223.3 |
+| Time for the scan | 100.68 min (6,040.8 s), total | 312.0 s to index, 338 s with NPAR averaging |
+| Speed relative to OIM | 1× | about **19.4×** (patterns/s) |
 | GPU | 1 × RTX 3070 Ti (8 GB, about 0.6 TB/s memory bandwidth, spec sheet) | 2 × H100 PCIe 80 GB (about 2.0 TB/s each, spec sheet) |
 | Pattern averaging | not recorded | NPAR 7 × 7 |
 
 When EMSphInx passed OIM:
-- Bandwidth 151 (OIM at 141.6 patterns/s): `0c7e004` (at 158) 4.65×, `18582ca` 22.4×, `8134e64` 22.8×.
+- Bandwidth 151 (OIM at 166.4 patterns/s): `0c7e004` (at 158) 3.95×, `18582ca` 19.1×, `8134e64` 19.4×.
 - Bandwidth 127 (OIM ~750 figure): 1.56× at first (`04eaaf3`), now 8.07× (`8134e64`).
 
-**Hardware matters here.** The OIM run had one RTX 3070 Ti; EMSphInx had two H100s. By spec sheet, the two H100s have about 6.6× the memory bandwidth of the 3070 Ti and far more memory, and this workload is mostly limited by memory traffic (FFTs, spread, peak search). Scaled by memory bandwidth alone, 22.8× would be roughly 3.5× (estimate, not a measurement). For a fair software comparison, run EMSphInx on the 3070 Ti machine (the CUDA build supports it), or run OIM on an H100. Even on one H100 the result would be about 11× if the two GPUs share the work evenly, as they do here (estimate).
+**Hardware matters here.** The OIM run had one RTX 3070 Ti; EMSphInx had two H100s. By spec sheet, the two H100s have about 6.6× the memory bandwidth of the 3070 Ti and far more memory, and this workload is mostly limited by memory traffic (FFTs, spread, peak search). Scaled by memory bandwidth alone, 19.4× would be roughly 2.9× (estimate, not a measurement). For a fair software comparison, run EMSphInx on the 3070 Ti machine (the CUDA build supports it), or run OIM on an H100. Even on one H100 the result would be about 9.7× if the two GPUs share the work evenly, as they do here (estimate).
 
 **The confidence index may not be comparable.** EMSphInx writes its cross-correlation value into the CI column of the `.ang` file. How OIM fills CI for spherical indexing isn't recorded here; if it isn't the same quantity, the two CI maps can't be compared number for number. Orientation maps can always be compared, for example by misorientation between the two maps point by point.
 
@@ -186,7 +189,7 @@ Because every run is GPU bound, the overall rate shows how fast each GPU works t
 | `b43ce3b` | 127 | 2 | 2,084 | 240 µs | 1.11× |
 | `8134e64` | 127 | 2 | 3,025 | 165 µs | 1.45× |
 | **Bandwidth 151** | | | | | |
-| OIM | 151 | 1 × RTX 3070 Ti | 141.6 | ~3,530 µs | (different GPU) |
+| OIM | 151 | 1 × RTX 3070 Ti | 166.4 | ~3,005 µs | (different GPU) |
 | `0c7e004` | 158 | 2 | 329 | ~1,520 µs | first run |
 | `18582ca` | 151 | 2 | 1,588 | 315 µs | 4.83× |
 | `8134e64` | 151 | 2 | 1,612 | 310 µs | 1.02× |
