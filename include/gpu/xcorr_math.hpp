@@ -272,6 +272,7 @@ namespace emsphinx {
 				Real const * pE    ;//e_km   table (bw * bw    ) from wigner::dTablePreBuild
 				Real const * pW    ;//w_jkm  table (bw * bw * bw) from wigner::dTablePreBuild
 				Real const * pB    ;//b_jkm  table (bw * bw * bw) from wigner::dTablePreBuild
+				bool         sym   ;//pW / pB are in the symmetric layout of symWigTable instead of the layout of dTablePreBuild
 
 				//@brief   : initialize context for a value of cos(beta)
 				//@param t : cos(beta)
@@ -301,10 +302,31 @@ namespace emsphinx {
 				return w * ( (type0 ? u_jkm_0<Real>(j, k, m, t) : u_jkm_2<Real>(j, k, m, t)) * Real(2*j-1) );
 			}
 
+			//@brief    : copy a w_jkm or b_jkm table from the layout of wigner::dTablePreBuild (src[k][m][j], k >= m) to
+			//            the symmetric layout dst[j][a][b] = src[max(a,b)][min(a,b)][j]
+			//@param bw : bandwidth
+			//@param src: table from dTablePreBuild (bw^3)
+			//@param dst: symmetric table (bw^3)
+			//@note     : on the GPU, neighboring threads of the refinement handle neighboring orders b at the same degree j,
+			//            so in this layout their table reads are contiguous (one memory transaction per warp instead of one per thread)
+			template <typename Real>
+			void symWigTable(const size_t bw, Real const * src, Real * dst) {
+				for(size_t j = 0; j < bw; j++) {
+					for(size_t a = 0; a < bw; a++) {
+						for(size_t b = 0; b < bw; b++) {
+							const size_t k = a >= b ? a : b;
+							const size_t m = a >= b ? b : a;
+							dst[(j * bw + a) * bw + b] = src[(k * bw + m) * bw + j];
+						}
+					}
+				}
+			}
+
 			//@brief: sequential generator of table[a][b][j] (for beta and pi - beta) as written by wigner::dTablePre, j = max(a,b), max(a,b)+1, ...
 			template <typename Real>
 			struct WigSeq {
 				int  k, m;//recursion orders (k >= m)
+				int  a, b;//orders as passed to init (for the symmetric table layout)
 				int  j   ;//current degree
 				Real sgn ;//sign to apply to recursion values
 				Real d1, d2  ;//d^{j}_{k,m}, d^{j-1}_{k,m} for beta
@@ -317,6 +339,8 @@ namespace emsphinx {
 				EM_HD void init(const int a, const int b, const WigCtx<Real>& c) {
 					k = a >= b ? a : b;
 					m = a >= b ? b : a;
+					this->a = a;
+					this->b = b;
 					j = k;
 					//dTablePre writes table[k][m] = d * sign and table[m][k] = d * signN with sign/signN swapped for negative beta
 					const Real sKM = 1;
@@ -342,7 +366,7 @@ namespace emsphinx {
 						v  = d1  * a_km<Real>( c.type0, k, m, c.t0);
 						vN = d1N * a_km<Real>(!c.type0, k, m, c.tN);
 					} else {
-						const size_t idx = (size_t)k * c.bw * c.bw + (size_t)m * c.bw + jn;
+						const size_t idx = c.sym ? ((size_t)jn * c.bw + a) * c.bw + b : (size_t)k * c.bw * c.bw + (size_t)m * c.bw + jn;
 						const Real w = c.pW[idx];
 						const Real b = c.pB[idx];
 						v  = a_jkm_pre<Real>( c.type0, w, jn, k, m, c.t0) * d1  - b * d2 ;
@@ -376,7 +400,8 @@ namespace emsphinx {
 				bool der         ;//compute derivatives
 
 				//@brief    : build context for a rotation (beta handling identical to Correlator::derivatives)
-				EM_HD void init(Real const * eu, const int b, const int fNf, const bool fMr, const bool d, Real const * pE, Real const * pW, Real const * pB) {
+				//@param sym: pW / pB are in the layout of symWigTable
+				EM_HD void init(Real const * eu, const int b, const int fNf, const bool fMr, const bool d, Real const * pE, Real const * pW, Real const * pB, const bool sym = false) {
 					const Real pi  = Consts<Real>::pi();
 					const Real pi2 = pi * 2;
 					Real beta = std::fmod(eu[1], pi2);
@@ -396,10 +421,21 @@ namespace emsphinx {
 					wig.pE = pE;
 					wig.pW = pW;
 					wig.pB = pB;
+					wig.sym = sym;
 				}
 
 				//@brief : number of (m,n) pairs to accumulate
 				EM_HD int numPairs() const {return ((bw + nf - 1) / nf) * bw;}
+
+				//@brief  : first degree j of a pair's sum (bw if the pair has no terms)
+				//@param q: pair index in [0, numPairs())
+				EM_HD int pairStart(const int q) const {
+					const int m = (q / bw) * nf;
+					const int n =  q % bw;
+					int start = m > n ? m : n;
+					if(mir && (start + m) % 2 != 0) ++start;
+					return start < bw ? start : bw;
+				}
 			};
 
 			//@brief    : accumulate the contributions of a single (m,n) order pair to the cross correlation (and derivatives)
@@ -408,9 +444,12 @@ namespace emsphinx {
 			//@param flm: harmonics of first  function (\hat{f}^j_m at m * bw + j)
 			//@param gln: harmonics of second function (\hat{g}^j_n at n * bw + j)
 			//@param wrk: accumulator {correlation, jacobian (3), hessian (00, 11, 22, 01, 12, 20)}
+			//@param jA : degree to align the loop over j to, or -1 (the GPU passes the smallest start of the warp so that all
+			//            threads of a warp are at the same j and read neighboring table entries; threads skip degrees before
+			//            their own start, so every thread does exactly the same arithmetic as with jA = -1)
 			//@note     : mathematically identical to the body of the m/n loops in Correlator::derivatives
 			template <typename Real>
-			EM_HD void accumulatePair(const EvalCtx<Real>& c, const int q, Cplx<Real> const * flm, Cplx<Real> const * gln, Real wrk[10]) {
+			EM_HD void accumulatePair(const EvalCtx<Real>& c, const int q, Cplx<Real> const * flm, Cplx<Real> const * gln, Real wrk[10], const int jA = -1) {
 				const int m = (q / c.bw) * c.nf;
 				const int n =  q % c.bw;
 				const int bw = c.bw;
@@ -429,6 +468,11 @@ namespace emsphinx {
 				if(c.mir && (start + m) % 2 != 0) ++start;
 				const int dJ = c.mir ? 2 : 1;
 				if(start >= bw) return;
+				int j0 = start;//first degree of the loop (degrees below start are skipped)
+				if(jA >= 0 && jA < start) {
+					j0 = jA;
+					if((start - j0) % dJ != 0) ++j0;//same parity as start with a mirror
+				}
 
 				//wigner d sequences for (m,n), (m+1,n), (m+2,n)
 				WigSeq<Real> s0, s1, s2;
@@ -458,7 +502,8 @@ namespace emsphinx {
 					const Real coef2_1PP = (coef2_1a    - 2 * n   ) * csc      ;
 					const Real coef2_1PN = (coef2_1a    + 2 * n   ) * csc      ;
 
-					for(int j = start; j < bw; j += dJ) {
+					for(int j = j0; j < bw; j += dJ) {
+						if(j < start) continue;
 						s0.advance(j, c.wig);
 						const Real d0P = s0.p();
 						const Real d0N = s0.n();
@@ -511,7 +556,8 @@ namespace emsphinx {
 						for(int i = 0; i < 10; i++) wrk[i] += xc[i] * wC + xp[i] * wP;
 					}
 				} else {
-					for(int j = start; j < bw; j += dJ) {
+					for(int j = j0; j < bw; j += dJ) {
+						if(j < start) continue;
 						s0.advance(j, c.wig);
 						const Real d0P = s0.p();
 						const Real d0N = s0.n();
