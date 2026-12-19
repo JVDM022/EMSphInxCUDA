@@ -13,6 +13,7 @@ This page records how fast the GPU indexer is on a real scan and how it got ther
 | Limit | GPU bound: both GPUs busy 100% of the time |
 | Accuracy | GPU regression ALL PASSED on this commit (section 4) |
 | Search | full search at the full bandwidth; no coarse search, no shortcuts |
+| Newest build (`18582ca`, periodic grid) | at bandwidth 151: **3,175.1 patterns/s** (316.7 s), 4.8× the first run at bandwidth 158 and about 4.2× OIM. Not yet run on the full scan at 127; its profile shows 1.40× less GPU kernel time than `b43ce3b` (section 3) |
 
 ## 1. Test setup
 
@@ -38,10 +39,10 @@ All the full-scan runs below index the same scan with the same settings. Only th
 ```mermaid
 xychart-beta
     title "Full scan throughput (patterns/s, higher is better; OIM ~750 also shown as a line)"
-    x-axis ["OIM (reported)", "0c7e004 (bw158)", "04eaaf3", "e8fbe2f", "6a1d5d4", "b43ce3b"]
+    x-axis ["OIM (reported)", "0c7e004 (bw158)", "04eaaf3", "e8fbe2f", "6a1d5d4", "b43ce3b", "18582ca (bw151)"]
     y-axis "patterns / s" 0 --> 4500
-    bar [750, 658, 1171.5, 1249.0, 3739.7, 4168.2]
-    line [750, 750, 750, 750, 750, 750]
+    bar [750, 658, 1171.5, 1249.0, 3739.7, 4168.2, 3175.1]
+    line [750, 750, 750, 750, 750, 750, 750]
 ```
 
 ```mermaid
@@ -61,12 +62,25 @@ xychart-beta
 | 2026-12-18 | `e8fbe2f` | skip guaranteed zeros in the GEMMs (`691c998`) | 127 | 20 | 805.1 s | 1,249.0 | **+6.6%** | 1.67× |
 | 2026-12-19 | `6a1d5d4` | 2D FFTs on contiguous data | 127 | 20 | 268.9 s | 3,739.7 | **+199% (2.99×)** | 4.99× |
 | 2026-12-19 | `b43ce3b` | tiled spread kernel | 127 | 40 ² | 241.3 s | 4,168.2 | **+11.5%** | 5.56× |
+| 2026-12-19 | `18582ca` | periodic grid along m (`1e42e38`) and the refinement layout (`6f3d157`, since reverted) | 151 | 40 | 316.7 s | 3,175.1 | bandwidth 151: no earlier run to compare; 4.83× the first run at 158 | 4.23× |
 
 ¹ Reported by the user; the pasted log had no time line. The `0c7e004` run used bandwidth 158 and 40 threads, so it isn't directly comparable with the bandwidth-127 runs. A bandwidth-158 grid (315³) holds about 1.9× as many points as a bandwidth-127 grid (256³).
 
 ² 40 threads instead of 20. The run is GPU bound and the CPU threads were busy only 17% of the time, so the extra threads should account for little of the gain; a 20-thread run would confirm.
 
 ³ Against OIM's reported ~750 patterns/s; see the next section for what that number does and doesn't cover.
+
+### Where the gain over the first run came from
+
+The first measured run (`0c7e004`, bandwidth 158, 658 patterns/s) was 0.88× OIM. There's no change to the indexing code between `0c7e004` and `04eaaf3`; only the app changed. So the gain to `b43ce3b` (4,168.2 patterns/s, 6.3×) splits into two parts:
+
+| Source | Patterns/s | Factor |
+|---|---|---|
+| Settings: bandwidth 158 → 127 (grid side 315 → 256, about 1.9× fewer grid points), 40 → 20 threads | 658 → 1,171.5 | 1.78× |
+| GPU code (`691c998`, `6a1d5d4`, `b43ce3b`) at bandwidth 127 | 1,171.5 → 4,168.2 | 3.56× |
+| Total | 658 → 4,168.2 | 6.33× |
+
+The bandwidth change isn't free. Bandwidth 127 uses fewer spherical harmonics, and the correlation grid is coarser: 1.41° spacing instead of 1.14°, before refinement. The closest like-for-like comparison with the first run is the `18582ca` run at bandwidth 151 (grid side 308 against 315, about 6% fewer points). It ran 3,175.1 patterns/s, **4.83× the first run**, almost all from code.
 
 ### Compared with OIM
 
@@ -102,17 +116,17 @@ To make this a fair benchmark, record for the OIM run:
 
 The indexer prints this breakdown at the end of every job. The seconds are summed over all CPU threads. Each thread prepares a pattern on the CPU, waits for a free GPU engine, then waits for the GPU's results.
 
-| | `0c7e004` bw158, 40 thr | `04eaaf3` | `e8fbe2f` | `6a1d5d4` | `b43ce3b`, 40 thr |
-|---|---|---|---|---|---|
-| CPU: process + back project + SHT | 3,263.4 s (5.3%) | 1,648.8 s (9.6%) | 1,677.8 s (10.4%) | 1,650.6 s (30.7%) | 1,661.5 s (17.2%) |
-| waiting for a free GPU engine | 51,649.0 s (84.6%) | 12,073.0 s (70.4%) | 11,190.1 s (69.5%) | 2,646.1 s (49.2%) | 7,008.8 s (72.7%) |
-| GPU: cross correlation + peaks | 5,916.8 s (9.7%) | 3,317.5 s (19.3%) | 3,103.8 s (19.3%) | 958.5 s (17.8%) | 847.9 s (8.8%) |
-| GPU: refinement | 190.6 s (0.3%) | 114.3 s (0.7%) | 114.9 s (0.7%) | 115.7 s (2.2%) | 115.6 s (1.2%) |
-| read patterns, peak interpolation, assemble | 4.0 s | 3.8 s | 6.9 s | 3.9 s | 4.5 s |
-| GPU engines busy | 100% | 100% | 100% | 100% | 100% |
-| CPU threads busy preparing patterns | 5% | 10% | 10% | 31% | 17% |
+| | `0c7e004` bw158, 40 thr | `04eaaf3` | `e8fbe2f` | `6a1d5d4` | `b43ce3b`, 40 thr | `18582ca` bw151, 40 thr |
+|---|---|---|---|---|---|---|
+| CPU: process + back project + SHT | 3,263.4 s (5.3%) | 1,648.8 s (9.6%) | 1,677.8 s (10.4%) | 1,650.6 s (30.7%) | 1,661.5 s (17.2%) | 2,511.8 s (19.9%) |
+| waiting for a free GPU engine | 51,649.0 s (84.6%) | 12,073.0 s (70.4%) | 11,190.1 s (69.5%) | 2,646.1 s (49.2%) | 7,008.8 s (72.7%) | 8,871.8 s (70.1%) |
+| GPU: cross correlation + peaks | 5,916.8 s (9.7%) | 3,317.5 s (19.3%) | 3,103.8 s (19.3%) | 958.5 s (17.8%) | 847.9 s (8.8%) | 1,065.8 s (8.4%) |
+| GPU: refinement | 190.6 s (0.3%) | 114.3 s (0.7%) | 114.9 s (0.7%) | 115.7 s (2.2%) | 115.6 s (1.2%) | 199.3 s (1.6%) |
+| read patterns, peak interpolation, assemble | 4.0 s | 3.8 s | 6.9 s | 3.9 s | 4.5 s | 4.5 s |
+| GPU engines busy | 100% | 100% | 100% | 100% | 100% | 100% |
+| CPU threads busy preparing patterns | 5% | 10% | 10% | 31% | 17% | 20% |
 
-All five runs are GPU bound: the GPUs never wait for the CPU. The CPU's own work stayed the same (about 1,650 s at bandwidth 127, about 600 patterns/s per thread). With 20 threads, the time spent waiting on the GPU fell by 4.6× from `04eaaf3` to `6a1d5d4`. The `b43ce3b` run had 40 threads, so more of them sat waiting (7,008.8 s); its waiting time isn't comparable with the 20-thread runs.
+All six runs are GPU bound: the GPUs never wait for the CPU. The CPU's own work stayed the same (about 1,650 s at bandwidth 127, about 600 patterns/s per thread). With 20 threads, the time spent waiting on the GPU fell by 4.6× from `04eaaf3` to `6a1d5d4`. The `b43ce3b` run had 40 threads, so more of them sat waiting (7,008.8 s); its waiting time isn't comparable with the 20-thread runs.
 
 ### GPU throughput per device
 
@@ -125,6 +139,7 @@ Because every run is GPU bound, the overall rate shows how fast each GPU works t
 | `e8fbe2f` | 127 | 624 | 801 µs |
 | `6a1d5d4` | 127 | 1,870 | 267 µs |
 | `b43ce3b` | 127 | 2,084 | 240 µs |
+| `18582ca` | 151 | 1,588 | 315 µs |
 
 ### Changes, in order
 
@@ -149,20 +164,19 @@ Because every run is GPU bound, the overall rate shows how fast each GPU works t
 
 **2026-12-19, `b43ce3b`: spread kernel rewrite (+11.5%).** The new profile showed the spread step that came with `6a1d5d4` taking 24.6% of GPU time. It was limited by integer division, not by memory. It's rewritten as a tiled kernel; see section 3. Measured: 4,168.2 patterns/s, against an estimate of about 4,300.
 
-**2026-12-19, `6f3d157`: refinement table layout (not measured yet).** Refinement (`evalKernel`, double precision) was 90.5 µs per pattern in the `6a1d5d4` profile, about 13% of GPU time. Each GPU thread works on one (m, n) pair and steps through the degrees j. Each step reads 6 values from the Wigner recursion tables (`pW`, `pB`). Those were stored as [k][m][j], so the 32 threads of a warp read 32 scattered addresses, and the threads were at different j.
-- The tables are now stored as [j][a][b]. The same values are mirrored over a and b, so neighbouring threads read neighbouring entries.
-- Each warp now starts its j loop at its smallest starting degree, so all its threads are at the same j. A thread skips the degrees before its own start.
-- Every thread does exactly the same arithmetic as before, so the results are bit-identical. `TestGpuMath` checks this: 0 differing values, for derivatives and plain values, with mirrors and 1- to 6-fold symmetry, and with warps of 32, 7 and 1 pairs.
-- Expected gain: the table reads drop from about 7 scattered memory transactions per step to about 1 (the pattern's spectrum is still read with a stride). How much of the 90.5 µs that saves isn't known yet (estimate: a few percent of total speed).
+**2026-12-19, `6f3d157`: refinement table layout (slower, reverted).** Refinement (`evalKernel`, double precision) was 90.5 µs per pattern in the `6a1d5d4` profile.
+- **The change:** the Wigner recursion tables were stored so that neighbouring GPU threads read neighbouring entries, and each warp's loop over the degree j was aligned. The results were bit-identical (checked by `TestGpuMath`).
+- **Measured** (profile of `18582ca`): refinement got **slower**, from 91.2 to 100.1 µs per pattern (+10%). The table reads were apparently not the bottleneck; the extra per-sequence state and loop bookkeeping probably cost more than the reads saved.
+- **Reverted** in the commit after `18582ca`.
 
-**2026-12-19, `1e42e38`: periodic grid along m (not measured yet).** With an n-fold axis, only the orders m that are multiples of n are non-zero, so the correlation grid repeats every L = slP / gcd(n, slP) points along the third Euler angle. At bandwidth 127 that's 64 of 256 points for Co beta (4-fold) and 128 of 256 for Co alpha (6-fold).
+**2026-12-19, `1e42e38`: periodic grid along m (GPU kernel time −29%).** With an n-fold axis, only the orders m that are multiples of n are non-zero, so the correlation grid repeats every L = slP / gcd(n, slP) points along the third Euler angle. At bandwidth 127 that's 64 of 256 points for Co beta (4-fold) and 128 of 256 for Co alpha (6-fold).
 - The spread step, the last real FFT and the peak search now work on one period instead of the whole axis.
 - The spread also stops writing the slices k ≥ bwP that the real FFT never read.
 - The peak location and its 27 neighbours stay full-grid indices, read from the period grid, so peak interpolation and refinement are unchanged.
 - The search is unchanged: every grid value is computed once instead of being repeated 2–4 times. If several copies of the peak tie, the one in the first period is picked; the copies are symmetry-equivalent orientations.
 - `TestGpuMath` checks the period grid against the full reference grid at every full-grid point (max relative error about 1e-15), and checks the peak value and neighbourhoods.
 - A serial emulation of the new spread kernel matches the formula in 756 cases.
-- Estimated gain: about 1.4×, roughly 5,000–6,500 patterns/s on the full scan.
+- Estimated gain: about 1.4×. Measured in the profile of `18582ca` (section 3): GPU kernel time per pattern fell from 605 to 431 µs, 1.40× less (refinement excluded: 1.55× less). It hasn't been run on the full scan at bandwidth 127 yet. At bandwidth 151, `18582ca` ran 3,175.1 patterns/s.
 
 ## 3. GPU profile
 
@@ -230,9 +244,29 @@ Top kernels:
 
 The last FFT along m, the spread that feeds it, and the peak search that reads its output now take 140.5 µs per correlation together, about 55% of the correlation time.
 
+**Profile of `18582ca`, after the periodic grid.** Job 32167823, same settings: **1,456.8 patterns/s** on one GPU (1,224.4 before, +19% on this short run with start-up included).
+
+| Step | GPU time | Share | µs per correlation | Before (`b43ce3b`) |
+|---|---|---|---|---|
+| build pattern tables (GN) | 290.3 ms | 12.2% | 27.6 | 27.7 |
+| GEMM (cuBLAS) | 282.1 ms | 11.8% | 26.8 | 26.7 |
+| scatter into spectrum | 172.5 ms | 7.2% | 16.4 | 16.4 |
+| spread into FFT layout | 160.4 ms | 6.7% | **15.2** | 52.3 |
+| FFT (cuFFT) | 731.1 ms | 30.6% | **69.4** | 105.7 |
+| peak search | 106.3 ms | 4.5% | **10.1** | 27.9 |
+| memset (zeroing spectra) | 77.1 ms | 3.2% | 7.3 | (not reported) |
+| refinement | 527.2 ms | 22.1% | 100.1 per pattern | 91.2 per pattern |
+| copies host ↔ GPU | 37.5 ms | 1.6% | 7.1 per pattern | (not reported) |
+| correlation total | 1,819.8 ms | 76.3% | 172.8 | 256.7 (without memset) |
+| all kernels (memset and copies excluded) | 2,271.2 ms | | 431 µs per pattern | 3,184.3 ms, 605 µs per pattern |
+
+The real FFT along m now runs as two plans: length 128 for Co alpha, `vector_fft_symm_c2r<128>` (172.6 ms), and length 64 for Co beta, `vector_fft_c2r<64>` (91.4 ms). Together that's 264 ms, against 637 ms for the full length-256 transform before (−59%). The spread fell 71% and the peak search 64%.
+
+Refinement went up 10% (100.1 against 91.2 µs per pattern) because of the refinement layout change in the same build; that change is reverted. Refinement (22%) is now the largest single step, followed by the GN tables (12%), the 2D FFT (`regular_fft` 11.7% and `vector_fft` 7.9%) and the GEMMs (11.5%).
+
 ## 4. Accuracy along the way
 
-A speed change only counts if the results stay the same. Latest full GPU regression run on camas, 2026-12-19, on `b43ce3b` (`hpc/regress.slurm`, ALL PASSED). It covers both GPU layout changes, the contiguous FFT (`6a1d5d4`) and the tiled spread kernel (`b43ce3b`). Every number matches the previous run on 2026-12-18, which was on a build from before `6a1d5d4`:
+A speed change only counts if the results stay the same. Latest full GPU regression run on camas, 2026-12-19, on the build of `18582ca` (`hpc/regress.slurm`, ALL PASSED). It covers the GPU layout changes: the contiguous FFT (`6a1d5d4`), the tiled spread kernel (`b43ce3b`) and the periodic grid (`1e42e38`). The same run was ALL PASSED on `b43ce3b`. Every number matches the previous run on 2026-12-18, which was on a build from before `6a1d5d4`:
 
 | Check | Result |
 |---|---|
@@ -258,15 +292,16 @@ With `6a1d5d4` the GPU is still the limit, but the margin is smaller:
 - At bandwidth 127, preparing a pattern on the CPU (image processing, back projection, SHT) runs at about 600 patterns/s per thread. With 20 threads, that puts the CPU ceiling at roughly **12,000 patterns/s** (estimate). The GPU side can get about 3× faster before the CPU becomes the limit.
 - Refinement is now about 11% of the GPU-side thread time (115.7 s against 958.5 s), up from 3%.
 
-Candidates, using the `b43ce3b` profile (µs per correlation unless noted):
+Candidates, using the `18582ca` profile (µs per correlation unless noted):
 
 | Candidate | Current cost | Changes results? | Expected gain |
 |---|---|---|---|
 | Spread kernel rewrite (done in `b43ce3b`) | 85.3 → 52.3 | no | +11.5% measured |
-| Periodic grid along m (done in `1e42e38`, not measured yet): transform, spread and search one period (64 of 256 for Co beta, 128 of 256 for Co alpha) | spread 52.3 + C2R 60.5 + peak 27.9 | same orientations up to symmetry; rounding differs | about 1.4× (estimate) |
-| Refinement: contiguous table layout (done in `6f3d157`, not measured yet) | 90.5 per pattern | no (bit-identical) | a few percent (estimate) |
+| Periodic grid along m (done in `1e42e38`): transform, spread and search one period (64 of 256 for Co beta, 128 of 256 for Co alpha) | spread + C2R + peak 140.7 → 50.4 | same orientations up to symmetry; regression passes | 1.40× less GPU kernel time measured |
+| Refinement: contiguous table layout (`6f3d157`) | 91.2 → 100.1 per pattern | no (bit-identical) | slower, reverted |
+| Refinement: other approaches (fewer Newton iterations, precomputed sqrt tables, a different thread layout) | 91.2 per pattern, now 22% | no, if kept in double | unknown; needs study |
 | One batched 2D FFT per batch instead of one launch per pattern | 45.1 | no | small |
-| GN tables, peak search, GEMM, scatter | 98.2 together | no | small each |
+| GN tables, GEMM, scatter | 70.8 together | no | small each |
 | Coarse search: index at low bandwidth, refine at full bandwidth, with a safety check | | possibly, rarely; needs validation | about 2.5–4× (estimate) |
 | Use 4 GPUs | | no | about 2× (estimate), but the cluster allows 2 per user |
 
