@@ -2,15 +2,16 @@
 
 This page records how fast the GPU indexer is on a real scan and how it got there. Every number comes from a job log run on the WSU Kamiak `camas` partition. Numbers that were estimated rather than measured are marked as estimates. The raw numbers are also in [perf-history.csv](perf-history.csv), one row per run.
 
-**Current state (commit `6a1d5d4`, 2026-12-19):**
+**Current state (commit `b43ce3b`, 2026-12-19):**
 
 | | |
 |---|---|
-| Throughput | **3,739.7 patterns/s** on 2 × H100 PCIe |
-| Full scan (1,005,615 patterns) | **268.9 s** to index, 303 s including NPAR averaging |
-| Speed-up over the first GPU run at the same settings | **3.19×** (from 1,171.5 patterns/s) |
-| Compared with OIM on the same kind of scan (~750 patterns/s) | about **5×** |
+| Throughput | **4,168.2 patterns/s** on 2 × H100 PCIe |
+| Full scan (1,005,615 patterns) | **241.3 s** to index, 266 s including NPAR averaging |
+| Speed-up over the first GPU run at bandwidth 127 | **3.56×** (from 1,171.5 patterns/s) |
+| Compared with OIM on the same kind of scan (~750 patterns/s) | about **5.6×** |
 | Limit | GPU bound: both GPUs busy 100% of the time |
+| Accuracy | GPU regression ALL PASSED on this commit (section 4) |
 | Search | full search at the full bandwidth; no coarse search, no shortcuts |
 
 ## 1. Test setup
@@ -27,7 +28,7 @@ All the full-scan runs below index the same scan with the same settings. Only th
 | Precision | fast mode: single-precision cross correlation, double-precision refinement (`--gpu-float`) |
 | GPUs | 2 × NVIDIA H100 PCIe 80 GB (sm_90, 114 SMs), node `sn18`; the cluster allows 2 GPUs per user |
 | GPU engines | 4 (2 per GPU), batch size 64 |
-| CPU threads | 20 (the first run used 40) |
+| CPU threads | 20 (the `0c7e004` and `b43ce3b` runs used 40; every run is GPU bound, so the thread count should change the speed little) |
 | Software | CUDA 12.2.0, gcc 11.5 |
 
 ## 2. History
@@ -37,18 +38,18 @@ All the full-scan runs below index the same scan with the same settings. Only th
 ```mermaid
 xychart-beta
     title "Full scan throughput (patterns/s, higher is better; OIM ~750 shown as a line)"
-    x-axis ["0c7e004 (bw158)", "04eaaf3", "e8fbe2f", "6a1d5d4"]
-    y-axis "patterns / s" 0 --> 4000
-    bar [658, 1171.5, 1249.0, 3739.7]
-    line [750, 750, 750, 750]
+    x-axis ["0c7e004 (bw158)", "04eaaf3", "e8fbe2f", "6a1d5d4", "b43ce3b"]
+    y-axis "patterns / s" 0 --> 4500
+    bar [658, 1171.5, 1249.0, 3739.7, 4168.2]
+    line [750, 750, 750, 750, 750]
 ```
 
 ```mermaid
 xychart-beta
     title "Time to index the full scan (s, lower is better)"
-    x-axis ["04eaaf3", "e8fbe2f", "6a1d5d4"]
+    x-axis ["04eaaf3", "e8fbe2f", "6a1d5d4", "b43ce3b"]
     y-axis "seconds" 0 --> 900
-    bar [858.4, 805.1, 268.9]
+    bar [858.4, 805.1, 268.9, 241.3]
 ```
 
 ### Full-scan runs
@@ -59,6 +60,9 @@ xychart-beta
 | 2026-12-18 | `04eaaf3` | same GPU code, bandwidth 127 | 127 | 20 | 858.4 s | 1,171.5 | baseline for the tuning below |
 | 2026-12-18 | `e8fbe2f` | skip guaranteed zeros in the GEMMs (`691c998`) | 127 | 20 | 805.1 s | 1,249.0 | **+6.6%** |
 | 2026-12-19 | `6a1d5d4` | 2D FFTs on contiguous data | 127 | 20 | 268.9 s | 3,739.7 | **+199% (2.99×)** |
+| 2026-12-19 | `b43ce3b` | tiled spread kernel | 127 | 40 ² | 241.3 s | 4,168.2 | **+11.5%** |
+
+² 40 threads instead of 20. The run is GPU bound and the CPU threads were busy only 17% of the time, so the extra threads should account for little of the gain; a 20-thread run would confirm.
 
 ¹ Reported by the user; the pasted log had no time line. The `0c7e004` run used bandwidth 158 and 40 threads, so it isn't directly comparable with the bandwidth-127 runs. A bandwidth-158 grid (315³) holds about 1.9× as many points as a bandwidth-127 grid (256³).
 
@@ -66,17 +70,17 @@ xychart-beta
 
 The indexer prints this breakdown at the end of every job. The seconds are summed over all CPU threads. Each thread prepares a pattern on the CPU, waits for a free GPU engine, then waits for the GPU's results.
 
-| | `0c7e004` bw158, 40 thr | `04eaaf3` | `e8fbe2f` | `6a1d5d4` |
-|---|---|---|---|---|
-| CPU: process + back project + SHT | 3,263.4 s (5.3%) | 1,648.8 s (9.6%) | 1,677.8 s (10.4%) | 1,650.6 s (30.7%) |
-| waiting for a free GPU engine | 51,649.0 s (84.6%) | 12,073.0 s (70.4%) | 11,190.1 s (69.5%) | 2,646.1 s (49.2%) |
-| GPU: cross correlation + peaks | 5,916.8 s (9.7%) | 3,317.5 s (19.3%) | 3,103.8 s (19.3%) | 958.5 s (17.8%) |
-| GPU: refinement | 190.6 s (0.3%) | 114.3 s (0.7%) | 114.9 s (0.7%) | 115.7 s (2.2%) |
-| read patterns, peak interpolation, assemble | 4.0 s | 3.8 s | 6.9 s | 3.9 s |
-| GPU engines busy | 100% | 100% | 100% | 100% |
-| CPU threads busy preparing patterns | 5% | 10% | 10% | 31% |
+| | `0c7e004` bw158, 40 thr | `04eaaf3` | `e8fbe2f` | `6a1d5d4` | `b43ce3b`, 40 thr |
+|---|---|---|---|---|---|
+| CPU: process + back project + SHT | 3,263.4 s (5.3%) | 1,648.8 s (9.6%) | 1,677.8 s (10.4%) | 1,650.6 s (30.7%) | 1,661.5 s (17.2%) |
+| waiting for a free GPU engine | 51,649.0 s (84.6%) | 12,073.0 s (70.4%) | 11,190.1 s (69.5%) | 2,646.1 s (49.2%) | 7,008.8 s (72.7%) |
+| GPU: cross correlation + peaks | 5,916.8 s (9.7%) | 3,317.5 s (19.3%) | 3,103.8 s (19.3%) | 958.5 s (17.8%) | 847.9 s (8.8%) |
+| GPU: refinement | 190.6 s (0.3%) | 114.3 s (0.7%) | 114.9 s (0.7%) | 115.7 s (2.2%) | 115.6 s (1.2%) |
+| read patterns, peak interpolation, assemble | 4.0 s | 3.8 s | 6.9 s | 3.9 s | 4.5 s |
+| GPU engines busy | 100% | 100% | 100% | 100% | 100% |
+| CPU threads busy preparing patterns | 5% | 10% | 10% | 31% | 17% |
 
-All four runs are GPU bound: the GPUs never wait for the CPU. The CPU's own work stayed the same (about 1,650 s at bandwidth 127, about 600 patterns/s per thread), while the time spent waiting on the GPU fell by 4.6×.
+All five runs are GPU bound: the GPUs never wait for the CPU. The CPU's own work stayed the same (about 1,650 s at bandwidth 127, about 600 patterns/s per thread). With 20 threads, the time spent waiting on the GPU fell by 4.6× from `04eaaf3` to `6a1d5d4`. The `b43ce3b` run had 40 threads, so more of them sat waiting (7,008.8 s); its waiting time isn't comparable with the 20-thread runs.
 
 ### GPU throughput per device
 
@@ -88,6 +92,7 @@ Because every run is GPU bound, the overall rate shows how fast each GPU works t
 | `04eaaf3` | 127 | 586 | 854 µs |
 | `e8fbe2f` | 127 | 624 | 801 µs |
 | `6a1d5d4` | 127 | 1,870 | 267 µs |
+| `b43ce3b` | 127 | 2,084 | 240 µs |
 
 ### Changes, in order
 
@@ -110,7 +115,7 @@ Because every run is GPU bound, the overall rate shows how fast each GPU works t
 
 **2026-12-19, `6a1d5d4`: contiguous FFT layout (2.99×).** The profile below showed the 2D FFT taking 84% of GPU time. It was reading its data with a stride of 129 elements. The non-zero spectrum columns now go into a contiguous buffer, cuFFT transforms them there in one batched call per pattern, and a light kernel spreads them back into the full grid for the last 1D FFT. It's the same FFT on the same numbers, so only the rounding order changes.
 
-**2026-12-19, commit after `6a1d5d4`: spread kernel rewrite (not measured yet).** The new profile showed the spread step that came with `6a1d5d4` taking 24.6% of GPU time. It was limited by integer division, not by memory. It's rewritten as a tiled kernel; see section 3.
+**2026-12-19, `b43ce3b`: spread kernel rewrite (+11.5%).** The new profile showed the spread step that came with `6a1d5d4` taking 24.6% of GPU time. It was limited by integer division, not by memory. It's rewritten as a tiled kernel; see section 3. Measured: 4,168.2 patterns/s, against an estimate of about 4,300.
 
 ## 3. GPU profile
 
@@ -150,11 +155,11 @@ Compared with the profile before (`e8fbe2f`):
 - Correlation time per correlation fell 4.3×, from 1,289.5 to 297.0 µs.
 - All GPU work fell 3.9×, from about 14,060 ms to 3,650 ms.
 
-**Spread kernel rewrite (the commit after `6a1d5d4`).** The first version of `spreadKernel` used one thread per output element and three 64-bit integer divisions per element. Over the 67 MB grid it writes per correlation, that made it compute bound at 85 µs, when writing 67 MB at the H100's memory speed takes about 35–40 µs (estimate). The new version:
+**Spread kernel rewrite (`b43ce3b`).** The first version of `spreadKernel` used one thread per output element and three 64-bit integer divisions per element. Over the 67 MB grid it writes per correlation, that made it compute bound at 85 µs, when writing 67 MB at the H100's memory speed takes about 35–40 µs (estimate). The new version:
 - has each block read the non-zero columns of 8 rows into shared memory;
 - then writes those rows contiguously, with a few 32-bit additions per element.
 
-A serial CPU emulation of its index math matches the old formula in 504 cases. Those cover grids whose rows don't divide evenly into tiles, tiles that straddle two patterns, and 1- to 33-fold symmetry. Expected gain: about 45–50 µs per correlation, roughly 15% more patterns/s (estimate, not measured yet).
+A serial CPU emulation of its index math matches the old formula in 504 cases. Those cover grids whose rows don't divide evenly into tiles, tiles that straddle two patterns, and 1- to 33-fold symmetry. Expected gain: about 45–50 µs per correlation, roughly 15% more patterns/s (estimate). Measured on the full scan: +11.5% (3,739.7 → 4,168.2 patterns/s), a saving of about 27 µs of wall time per correlation per GPU. A new profile would show how far the spread step itself dropped.
 
 ## 4. Accuracy along the way
 
@@ -188,7 +193,7 @@ Candidates, using the `6a1d5d4` profile (µs per correlation unless noted):
 
 | Candidate | Current cost | Changes results? | Expected gain |
 |---|---|---|---|
-| Spread kernel rewrite (done in the commit after `6a1d5d4`, not measured yet) | 85.3 | no | ~15% (estimate) |
+| Spread kernel rewrite (done in `b43ce3b`) | 85.3 before | no | +11.5% measured |
 | 1D C2R FFT along m: fold the spread into cuFFT (load callback), or use the 4-fold periodicity for cubic phases | 60.7 | no | moderate; needs a static cuFFT build for callbacks |
 | Refinement (double-precision Wigner evaluation, `evalKernel`) | 90.5 per pattern | no, if kept in double | moderate |
 | One batched 2D FFT per batch instead of one launch per pattern | 45.1 | no | small |
