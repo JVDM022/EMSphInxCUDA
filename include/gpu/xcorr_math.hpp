@@ -246,6 +246,37 @@ namespace emsphinx {
 				}
 			}
 
+			//@brief: one period of the cross correlation grid along its fastest axis (m)
+			//@note : only orders m that are multiples of the rotational symmetry nf are non zero in the spectrum, so with
+			//        g = gcd(nf, slP) every non zero order (and its hermitian partner slP - m) is a multiple of g and the real
+			//        grid repeats every L = slP / g points along m. One period is the real FFT of length L of the orders
+			//        f = m / g, f in [0, L / 2]. The grid is stored as [k < bwP][n][t < L]; indices handed out (peak location,
+			//        neighborhood) stay full grid indices [k][n][t < slP] with t < L for the location.
+			struct Period {
+				size_t slP, bwP;//full grid side, slices stored (slP / 2 + 1)
+				size_t g      ;//gcd(nf, slP)
+				size_t L      ;//period along m
+				size_t LP     ;//orders of the period's real FFT (L / 2 + 1)
+
+				EM_HD Period(const size_t side, const size_t nf) : slP(side), bwP(side / 2 + 1) {
+					size_t a = nf > 0 ? nf : 1, b = side;
+					while(b) {const size_t r = a % b; a = b; b = r;}
+					g  = a;
+					L  = side / g;
+					LP = L / 2 + 1;
+				}
+
+				EM_HD size_t rows   () const {return bwP * slP;}    //rows (k, n) of the real transforms
+				EM_HD size_t len    () const {return rows() * L;}   //values in one period's grid
+				EM_HD size_t fullLen() const {return rows() * slP;} //values in the full grid
+
+				//@brief : full grid index of a period grid index
+				EM_HD size_t full(const size_t i) const {return (i / L) * slP + i % L;}
+
+				//@brief : period grid index holding the value of a full grid index
+				EM_HD size_t reduced(const size_t i) const {return (i / slP) * L + (i % slP) % L;}
+			};
+
 			//@brief   : comparison for arg max reductions that reproduces 'first strictly greater' semantics of a serial scan
 			//@param v : candidate value
 			//@param i : candidate index

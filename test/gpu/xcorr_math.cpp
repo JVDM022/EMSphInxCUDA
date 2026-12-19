@@ -74,7 +74,9 @@ Real maxAbs(Real const * a, const size_t n) {
 
 //emulate the GPU computation of the (half) real space cross correlation grid
 template <typename Real>
-std::vector<Real> emulateGpuGrid(const size_t bw, std::complex<Real> const * flm, std::complex<Real> const * gln, const size_t nf, const bool mir = false, const bool compact = false) {
+//@param xcPer: (compact only) also emulate the period grid of the CUDA kernels (gm::Period): spread of the orders
+//              m = f * g into rows of L / 2 + 1, real FFTs of length L over the rows k < bwP
+std::vector<Real> emulateGpuGrid(const size_t bw, std::complex<Real> const * flm, std::complex<Real> const * gln, const size_t nf, const bool mir = false, const bool compact = false, std::vector<Real>* xcPer = nullptr) {
 	const size_t slP = fft::fastSize((uint32_t)(2 * bw - 1));
 	const size_t bwP = slP / 2 + 1;
 	std::vector<Real> wig(bw * bw * bw);
@@ -146,6 +148,24 @@ std::vector<Real> emulateGpuGrid(const size_t bw, std::complex<Real> const * flm
 		fftw_plan p2 = fftw_plan_many_dft(2, n2, (int)cols, (fftw_complex*)fcol.data(), NULL, 1, (int)(slP * slP), (fftw_complex*)fcol.data(), NULL, 1, (int)(slP * slP), FFTW_BACKWARD, FFTW_ESTIMATE);
 		fftw_execute(p2);
 		fftw_destroy_plan(p2);
+		if(xcPer) {//period grid (spread kernel with g, then real FFTs of length L)
+			const gm::Period pr(slP, nf);
+			fft::vector< std::complex<Real> > fr(pr.rows() * pr.LP);
+			for(size_t row = 0; row < pr.rows(); row++) {
+				for(size_t f = 0; f < pr.LP; f++) {
+					const size_t m = f * pr.g;
+					fr[row * pr.LP + f] = (m % nf == 0) ? fcol[(m / nf) * slP * slP + row] : std::complex<Real>(0);
+				}
+			}
+			int n1[1] = {(int)pr.L};
+			int ib[1] = {(int)pr.LP};
+			int ob[1] = {(int)pr.L};
+			fft::vector<Real> out(pr.len());
+			fftw_plan p1 = fftw_plan_many_dft_c2r(1, n1, (int)pr.rows(), (fftw_complex*)fr.data(), ib, 1, (int)pr.LP, out.data(), ob, 1, (int)pr.L, FFTW_ESTIMATE);
+			fftw_execute(p1);
+			fftw_destroy_plan(p1);
+			xcPer->assign(out.begin(), out.end());
+		}
 		for(size_t row = 0; row < slP * slP; row++) for(size_t m = 0; m < bwP; m++) fxc[row * bwP + m] = (m % nf == 0) ? fcol[(m / nf) * slP * slP + row] : std::complex<Real>(0);//spread kernel
 	}
 
@@ -239,7 +259,8 @@ void runCase(const size_t bw, const bool mir, const size_t nf, std::mt19937_64& 
 		check(rel < 1e-12, "cross correlation grid");
 	}
 	{//GEMMs restricted to the non zero rows / terms (the layout of the CUDA kernels)
-		std::vector<Real> xcC = emulateGpuGrid<Real>(bw, flm.data(), gln.data(), nf, mir, true);
+		std::vector<Real> xcPer;
+		std::vector<Real> xcC = emulateGpuGrid<Real>(bw, flm.data(), gln.data(), nf, mir, true, &xcPer);
 		Real maxDif = 0;
 		for(size_t i = 0; i < xcC.size(); i++) maxDif = std::max(maxDif, std::fabs(xcC[i] - ref.xc[i]));
 		const Real rel = maxDif / maxAbs(ref.xc.data(), ref.xc.size());
@@ -249,6 +270,32 @@ void runCase(const size_t bw, const bool mir, const size_t nf, std::mt19937_64& 
 		size_t m = 0, t = 0;
 		for(size_t q = 0; q < cp.groups(); q++) {m += cp.rows(q); t += cp.rows(q) * cp.cols(q);}
 		std::cout << "\tcompact   rows " << m << " of " << bw << ", GEMM size " << t << " of " << bw * bw << '\n';
+
+		//period grid: every full grid value is in the period grid, the peak and its neighborhood are the same
+		const gm::Period pr(slP, nf);
+		const Real scl = maxAbs(ref.xc.data(), ref.xc.size());
+		Real perDif = 0;
+		for(size_t i = 0; i < pr.fullLen(); i++) perDif = std::max(perDif, std::fabs(xcPer[pr.reduced(i)] - ref.xc[i]));
+		for(size_t i = 0; i < pr.len(); i++) if(pr.reduced(pr.full(i)) != i) perDif = INFINITY;
+		std::cout << "\tperiod    L = " << pr.L << " of " << slP << ", rel err: " << perDif / scl << '\n';
+		check(perDif / scl < 1e-12, "period grid");
+
+		size_t iPer = 0;
+		Real   vPer = -INFINITY;
+		for(size_t i = 0; i < xcPer.size(); i++) if(gm::better(xcPer[i], (uint64_t)i, vPer, (uint64_t)iPer)) {vPer = xcPer[i]; iPer = i;}
+		const size_t iFull = pr.full(iPer);
+		check(std::fabs(ref.xc[iFull] - *std::max_element(ref.xc.begin(), ref.xc.end())) / scl < 1e-12, "period grid peak");
+		std::mt19937_64 genP(4321);//own generator: drawing from gen would change the random data of the later cases
+		std::uniform_int_distribution<size_t> iDist(0, pr.fullLen() - 1);
+		std::vector<size_t> tests = {0, iFull, pr.fullLen() - 1, (bwP - 1) * slP * slP, (bwP - 1) * slP * slP + slP - 1, (bwP - 1) * slP * slP + bwP - 1};
+		for(int i = 0; i < 300; i++) tests.push_back(iDist(genP));
+		Real nhDif = 0;
+		for(const size_t idx : tests) {
+			size_t nh[27];
+			gm::neighborhood(idx, slP, bwP, nh);
+			for(size_t j = 0; j < 27; j++) if(nh[j] < pr.fullLen()) nhDif = std::max(nhDif, std::fabs(xcPer[pr.reduced(nh[j])] - ref.xc[nh[j]]));
+		}
+		check(nhDif / scl < 1e-12, "period grid neighborhood");
 	}
 	if(gridOnly) return;//symmetric references can have exactly tied peaks, decided by rounding
 

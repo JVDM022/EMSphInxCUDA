@@ -220,30 +220,31 @@ namespace emsphinx {
 				}
 			}
 
-			//@brief: spread the (2D transformed) columns into the layout of the real FFT: fxc[p][k][n][m] = fcol[p][m / nf][k][n]
-			//        for m % nf == 0 and zero for the other m (systemic zeros of the rotational symmetry)
-			//@note : writes every element of fxc (no separate zeroing). A block handles RB consecutive rows (k, n) of the
-			//        output: it first reads the non zero columns of those rows into shared memory (cols x RB values), then
-			//        each row is written by a warp, m fastest so that the writes are contiguous. Launch with blockDim (32, RB)
-			//        and cols * RB * sizeof(Cplx<Real>) bytes of dynamic shared memory. The index math per written element
-			//        is a few 32 bit additions: integer division (64 bit in particular) is slow on the GPU and made a
-			//        one element per thread version of this kernel compute bound.
+			//@brief: spread the (2D transformed) columns into the rows of the real FFT of one period along m (gm::Period):
+			//        fxc[p][k][n][f] = fcol[p][m / nf][k][n] for the order m = f * g if m % nf == 0, zero otherwise, for the
+			//        rows k < bwP that the real FFTs transform (f in [0, LP), LP = L / 2 + 1 orders per row)
+			//@note : writes every element it covers (no separate zeroing). A block handles RB consecutive rows (k, n): it first
+			//        reads the non zero columns of those rows into shared memory (cols x RB values), then each row is written
+			//        by a warp, f fastest so that the writes are contiguous. Launch with blockDim (32, RB) and
+			//        cols * RB * sizeof(Cplx<Real>) bytes of dynamic shared memory. The index math per written element is a
+			//        few 32 bit additions: integer division (64 bit in particular) is slow on the GPU and made a one element
+			//        per thread version of this kernel compute bound.
 			template <typename Real, unsigned int RB>
-			__global__ void spreadKernel(gm::Cplx<Real> const * fcol, const size_t np, const unsigned int cols, const unsigned int nf, const size_t slP, const unsigned int bwP, gm::Cplx<Real> * fxc) {
+			__global__ void spreadKernel(gm::Cplx<Real> const * fcol, const size_t np, const unsigned int cols, const unsigned int nf, const unsigned int g, const size_t area, const size_t rowsPer, const unsigned int LP, const size_t vol, gm::Cplx<Real> * fxc) {
 				extern __shared__ __align__(16) unsigned char spreadSmem[];
 				gm::Cplx<Real>* tile = reinterpret_cast<gm::Cplx<Real>*>(spreadSmem);//tile[c * RB + r]
 				const gm::Cplx<Real> zero{0, 0};
-				const size_t       area    = slP * slP;
-				const size_t       rowsTot = np * area;
+				const size_t       rowsTot = np * rowsPer;
 				const size_t       tiles   = (rowsTot + RB - 1) / RB;
 				const unsigned int tid     = threadIdx.y * blockDim.x + threadIdx.x;
 				const unsigned int nt      = blockDim.x * blockDim.y;
-				const unsigned int dc      = blockDim.x / nf;//column step per loop over m
-				const unsigned int dr      = blockDim.x % nf;//remainder step per loop over m
+				const unsigned int step    = blockDim.x * g;//order step per loop over f
+				const unsigned int dc      = step / nf;//column step per loop over f
+				const unsigned int dr      = step % nf;//remainder step per loop over f
 				for(size_t t = blockIdx.x; t < tiles; t += gridDim.x) {
 					const size_t g0 = t * RB;//first output row of the tile
-					const size_t p0 = g0 / area;
-					const size_t r0 = g0 - p0 * area;
+					const size_t p0 = g0 / rowsPer;
+					const size_t r0 = g0 - p0 * rowsPer;
 
 					//read the non zero columns of the rows (a tile may straddle two patterns)
 					for(unsigned int idx = tid; idx < cols * RB; idx += nt) {
@@ -251,19 +252,21 @@ namespace emsphinx {
 						const unsigned int r = idx % RB;
 						size_t p  = p0;
 						size_t rr = r0 + r;
-						if(rr >= area) {rr -= area; ++p;}
+						if(rr >= rowsPer) {rr -= rowsPer; ++p;}
 						tile[idx] = p < np ? fcol[(p * cols + c) * area + rr] : zero;
 					}
 					__syncthreads();
 
 					//write the rows
-					const size_t g = g0 + threadIdx.y;
-					if(g < rowsTot) {
-						gm::Cplx<Real>* out = fxc + g * bwP;
-						unsigned int c   = threadIdx.x / nf;//m / nf
-						unsigned int rem = threadIdx.x % nf;//m % nf
-						for(unsigned int m = threadIdx.x; m < bwP; m += blockDim.x) {
-							out[m] = 0 == rem ? tile[c * RB + threadIdx.y] : zero;
+					if(g0 + threadIdx.y < rowsTot) {
+						size_t p  = p0;
+						size_t rr = r0 + threadIdx.y;
+						if(rr >= rowsPer) {rr -= rowsPer; ++p;}
+						gm::Cplx<Real>* out = fxc + p * vol + rr * LP;
+						unsigned int c   = (threadIdx.x * g) / nf;//m / nf
+						unsigned int rem = (threadIdx.x * g) % nf;//m % nf
+						for(unsigned int f = threadIdx.x; f < LP; f += blockDim.x) {
+							out[f] = 0 == rem ? tile[c * RB + threadIdx.y] : zero;
 							c += dc;
 							rem += dr;
 							if(rem >= nf) {rem -= nf; ++c;}
@@ -275,16 +278,17 @@ namespace emsphinx {
 
 			//@brief: launch spreadKernel with as many rows per block as fit in the shared memory
 			template <typename Real>
-			void spreadSpectra(gm::Cplx<Real> const * fcol, const size_t np, const size_t cols, const size_t nf, const size_t slP, const size_t bwP, gm::Cplx<Real> * fxc, cudaStream_t strm) {
-				const size_t rowsTot = np * slP * slP;
+			void spreadSpectra(gm::Cplx<Real> const * fcol, const size_t np, const size_t cols, const size_t nf, const gm::Period& pr, const size_t vol, gm::Cplx<Real> * fxc, cudaStream_t strm) {
+				const size_t rowsTot = np * pr.rows();
 				const size_t lim     = 48 * 1024;//shared memory without opting in
 				const size_t bytes   = sizeof(gm::Cplx<Real>) * cols;
+				const size_t area    = pr.slP * pr.slP;
 				if(bytes * 8 <= lim) {
-					spreadKernel<Real, 8><<<gridFor((rowsTot + 7) / 8, 1), dim3(32, 8), bytes * 8, strm>>>(fcol, np, (unsigned int)cols, (unsigned int)nf, slP, (unsigned int)bwP, fxc);
+					spreadKernel<Real, 8><<<gridFor((rowsTot + 7) / 8, 1), dim3(32, 8), bytes * 8, strm>>>(fcol, np, (unsigned int)cols, (unsigned int)nf, (unsigned int)pr.g, area, pr.rows(), (unsigned int)pr.LP, vol, fxc);
 				} else if(bytes * 4 <= lim) {
-					spreadKernel<Real, 4><<<gridFor((rowsTot + 3) / 4, 1), dim3(32, 4), bytes * 4, strm>>>(fcol, np, (unsigned int)cols, (unsigned int)nf, slP, (unsigned int)bwP, fxc);
+					spreadKernel<Real, 4><<<gridFor((rowsTot + 3) / 4, 1), dim3(32, 4), bytes * 4, strm>>>(fcol, np, (unsigned int)cols, (unsigned int)nf, (unsigned int)pr.g, area, pr.rows(), (unsigned int)pr.LP, vol, fxc);
 				} else {
-					spreadKernel<Real, 1><<<gridFor(rowsTot, 1), dim3(32, 1), bytes, strm>>>(fcol, np, (unsigned int)cols, (unsigned int)nf, slP, (unsigned int)bwP, fxc);
+					spreadKernel<Real, 1><<<gridFor(rowsTot, 1), dim3(32, 1), bytes, strm>>>(fcol, np, (unsigned int)cols, (unsigned int)nf, (unsigned int)pr.g, area, pr.rows(), (unsigned int)pr.LP, vol, fxc);
 				}
 			}
 
@@ -313,6 +317,7 @@ namespace emsphinx {
 			const int PeakBlock = 256;
 
 			//@brief: first pass of (normalized) arg max over each pattern's cross correlation grid
+			//@note : xc (and rDen) hold one period along m (gm::Period, len values): the indices here are period grid indices
 			template <typename Real>
 			__global__ void peakPartialKernel(Real const * xc, Real const * rDen, const size_t len, const size_t xStr, Real * pv, uint64_t * pi) {
 				const size_t p = blockIdx.y;
@@ -331,8 +336,11 @@ namespace emsphinx {
 			}
 
 			//@brief: final pass of arg max + neighborhood extraction
+			//@note : the arg max is a period grid index; the peak location and its neighborhood are full grid indices, read
+			//        from the period grid (gm::Period::reduced)
 			template <typename Real>
-			__global__ void peakFinalKernel(Real const * pv, uint64_t const * pi, const unsigned int nPart, Real const * xc, Real const * rDen, const size_t len, const size_t xStr, const size_t slP, const size_t bwP, Peak<Real> * out, const size_t stride, const size_t phase) {
+			__global__ void peakFinalKernel(Real const * pv, uint64_t const * pi, const unsigned int nPart, Real const * xc, Real const * rDen, const gm::Period pr, const size_t xStr, Peak<Real> * out, const size_t stride, const size_t phase) {
+				const size_t len = pr.len();
 				const size_t p = blockIdx.x;
 				Real     bv = negInf<Real>();
 				uint64_t bi = ~uint64_t(0);
@@ -350,13 +358,13 @@ namespace emsphinx {
 				if(0 == threadIdx.x) {
 					//serial scan semantics: a NaN in the first element is never replaced (and nothing found means the first element)
 					const Real v0 = rDen ? x[0] * rDen[0] : x[0];
-					idx = (isnan(v0) || bi >= len) ? 0 : bi;
-					gm::neighborhood((size_t)idx, slP, bwP, nh);
+					idx = (isnan(v0) || bi >= len) ? 0 : pr.full(bi);
+					gm::neighborhood((size_t)idx, pr.slP, pr.bwP, nh);
 					out[p * stride + phase].idx = idx;
 				}
 				__syncthreads();
 				if(threadIdx.x < 27) {
-					const size_t j = nh[threadIdx.x];
+					const size_t j = pr.reduced(nh[threadIdx.x]);
 					out[p * stride + phase].nh[threadIdx.x] = rDen ? x[j] * rDen[j] : x[j];
 				}
 			}
@@ -551,7 +559,11 @@ namespace emsphinx {
 					if(ps.rDen.size() != d->gridLen()) throw std::runtime_error("normalization grid size mismatch");
 					p->flm2.upload((gm::Cplx<Real> const*)ps.flm2.data(), bw * bw);
 					p->mlm .upload((gm::Cplx<Real> const*)ps.mlm .data(), bw * bw);
-					p->rDen.upload(ps.rDen.data(), ps.rDen.size());
+					//one period along m (gm::Period), the layout of the correlation grid
+					const gm::Period pr(d->slP, (size_t)p->nf);
+					std::vector<Real> rd(pr.len());
+					for(size_t i = 0; i < rd.size(); i++) rd[i] = ps.rDen[pr.full(i)];
+					p->rDen.upload(rd.data(), rd.size());
 					p->mlm0 = ps.mlm[0].real();
 				}
 				p->cp = gm::Compact(bw, (size_t)p->nf, p->mir);
@@ -568,8 +580,9 @@ namespace emsphinx {
 				}
 				if(d->low) {
 					if(ps.normalized) {
-						p->rDenF.resize(ps.rDen.size());
-						convert<float, Real>(p->rDen.ptr, ps.rDen.size(), p->rDenF.ptr);
+						const size_t n = gm::Period(d->slP, (size_t)p->nf).len();
+						p->rDenF.resize(n);
+						convert<float, Real>(p->rDen.ptr, n, p->rDenF.ptr);
 					}
 				}
 				d->phases.push_back(std::move(p));
@@ -599,14 +612,14 @@ namespace emsphinx {
 			DevBuf< uint64_t    >      pi  ;
 			DevBuf< Peak<C>     >      pk  ;
 			HostBuf< Peak<C>    >      hPk ;
-			cufftHandle                c2r = 0;
+			std::map<size_t, cufftHandle> c2r;//real FFT plans for each period along m (gm::Period::L)
 			std::map<int, cufftHandle> c2c;//2D plans for each rotational symmetry
 
 			void destroy() {
 				for(auto& p : c2c) cufftDestroy(p.second);
 				c2c.clear();
-				if(c2r) cufftDestroy(c2r);
-				c2r = 0;
+				for(auto& p : c2r) cufftDestroy(p.second);
+				c2r.clear();
 			}
 
 			//@brief: bytes needed per pattern of batch
@@ -638,12 +651,17 @@ namespace emsphinx {
 				//FFT plans (mirroring the advanced layouts of fft::SepRealFFT3D)
 				const int slP = (int)d.slP;
 				const int bwP = (int)d.bwP;
-				{
-					int n[1]  = {slP};
-					int ib[1] = {bwP};
-					int ob[1] = {slP};
-					check(cufftPlanMany(&c2r, 1, n, ib, 1, bwP, ob, 1, slP, Lib<C>::c2r, bwP * slP), "real FFT plan");
-					check(cufftSetStream(c2r, strm), "real FFT stream");
+				for(const auto& p : d.phases) {
+					//real transforms of one period along m (the grid repeats every L points, see gm::Period)
+					const gm::Period pr(d.slP, (size_t)p->nf);
+					if(c2r.count(pr.L)) continue;
+					int n[1]  = {(int)pr.L};
+					int ib[1] = {(int)pr.LP};
+					int ob[1] = {(int)pr.L};
+					cufftHandle h;
+					check(cufftPlanMany(&h, 1, n, ib, 1, (int)pr.LP, ob, 1, (int)pr.L, Lib<C>::c2r, bwP * slP), "real FFT plan");
+					check(cufftSetStream(h, strm), "real FFT stream");
+					c2r[pr.L] = h;
 				}
 				for(const auto& p : d.phases) {
 					if(c2c.count(p->nf)) continue;
@@ -672,7 +690,6 @@ namespace emsphinx {
 				const size_t slP  = d.slP;
 				const size_t bwP  = d.bwP;
 				const size_t vol  = d.fxcLen();
-				const size_t len  = d.gridLen();
 				const size_t xStr = d.gridStr();
 				const size_t rows = np * 2 * bw;
 
@@ -717,17 +734,20 @@ namespace emsphinx {
 					const cufftResult e2 = Lib<C>::execC2C(p2, fcol.ptr + p * cols * area);
 					if(CUFFT_SUCCESS != e2) check(e2, ("2D inverse FFT (pattern " + std::to_string(p) + " of " + std::to_string(np) + ")").c_str());
 				}
-				spreadSpectra<C>(fcol.ptr, np, cols, (size_t)nf, slP, bwP, fxc.ptr, strm);
+				//the grid repeats every L points along m: transform and search one period
+				const gm::Period pr(slP, (size_t)nf);
+				spreadSpectra<C>(fcol.ptr, np, cols, (size_t)nf, pr, vol, fxc.ptr, strm);
 				check(cudaGetLastError(), "spreading spectra");
+				cufftHandle p1 = c2r.at(pr.L);
 				for(size_t p = 0; p < np; p++) {
-					const cufftResult e1 = Lib<C>::execC2R(c2r, fxc.ptr + p * vol, xc.ptr + p * xStr);
+					const cufftResult e1 = Lib<C>::execC2R(p1, fxc.ptr + p * vol, xc.ptr + p * xStr);
 					if(CUFFT_SUCCESS != e1) check(e1, ("1D inverse real FFT (pattern " + std::to_string(p) + " of " + std::to_string(np) + ")").c_str());
 				}
 
 				//arg max and neighborhood extraction
-				peakPartialKernel<C><<<dim3(nPrt, (unsigned int)np), PeakBlock, 0, strm>>>(xc.ptr, rDen, len, xStr, pv.ptr, pi.ptr);
+				peakPartialKernel<C><<<dim3(nPrt, (unsigned int)np), PeakBlock, 0, strm>>>(xc.ptr, rDen, pr.len(), xStr, pv.ptr, pi.ptr);
 				check(cudaGetLastError(), "peak search");
-				peakFinalKernel<C><<<(unsigned int)np, PeakBlock, 0, strm>>>(pv.ptr, pi.ptr, nPrt, xc.ptr, rDen, len, xStr, slP, bwP, pk.ptr, d.phases.size(), phs);
+				peakFinalKernel<C><<<(unsigned int)np, PeakBlock, 0, strm>>>(pv.ptr, pi.ptr, nPrt, xc.ptr, rDen, pr, xStr, pk.ptr, d.phases.size(), phs);
 				check(cudaGetLastError(), "peak extraction");
 			}
 		};
