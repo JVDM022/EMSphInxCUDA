@@ -1,6 +1,6 @@
 # GPU indexing performance: history and current state
 
-This page records how fast the GPU indexer is on a real scan and how it got there. Every number comes from a job log run on the WSU Kamiak `camas` partition. Numbers that were estimated rather than measured are marked as estimates. The raw numbers are also in [perf-history.csv](perf-history.csv), one row per run.
+This page records how fast the GPU indexer is on a real scan and how it got there. Every number comes from a job log run on the WSU Kamiak `camas` partition. Numbers that were estimated rather than measured are marked as estimates. The raw numbers are also in [perf-history.csv](perf-history.csv), one row per run. A PDF copy is in [PERFORMANCE.pdf](PERFORMANCE.pdf).
 
 **Current state (commit `b43ce3b`, 2026-12-19):**
 
@@ -37,34 +37,61 @@ All the full-scan runs below index the same scan with the same settings. Only th
 
 ```mermaid
 xychart-beta
-    title "Full scan throughput (patterns/s, higher is better; OIM ~750 shown as a line)"
-    x-axis ["0c7e004 (bw158)", "04eaaf3", "e8fbe2f", "6a1d5d4", "b43ce3b"]
+    title "Full scan throughput (patterns/s, higher is better; OIM ~750 also shown as a line)"
+    x-axis ["OIM (reported)", "0c7e004 (bw158)", "04eaaf3", "e8fbe2f", "6a1d5d4", "b43ce3b"]
     y-axis "patterns / s" 0 --> 4500
-    bar [658, 1171.5, 1249.0, 3739.7, 4168.2]
-    line [750, 750, 750, 750, 750]
+    bar [750, 658, 1171.5, 1249.0, 3739.7, 4168.2]
+    line [750, 750, 750, 750, 750, 750]
 ```
 
 ```mermaid
 xychart-beta
     title "Time to index the full scan (s, lower is better)"
-    x-axis ["04eaaf3", "e8fbe2f", "6a1d5d4", "b43ce3b"]
-    y-axis "seconds" 0 --> 900
-    bar [858.4, 805.1, 268.9, 241.3]
+    x-axis ["OIM (est.)", "04eaaf3", "e8fbe2f", "6a1d5d4", "b43ce3b"]
+    y-axis "seconds" 0 --> 1400
+    bar [1341, 858.4, 805.1, 268.9, 241.3]
 ```
 
 ### Full-scan runs
 
-| Date | Commit | What changed | bw | Threads | Time to index | Patterns/s | Change |
-|---|---|---|---|---|---|---|---|
-| 2026-12-18 | `0c7e004` | GPU port with fast mode | 158 | 40 | ~1,528 s (from patterns/s) | 658 ¹ | first measurement |
-| 2026-12-18 | `04eaaf3` | same GPU code, bandwidth 127 | 127 | 20 | 858.4 s | 1,171.5 | baseline for the tuning below |
-| 2026-12-18 | `e8fbe2f` | skip guaranteed zeros in the GEMMs (`691c998`) | 127 | 20 | 805.1 s | 1,249.0 | **+6.6%** |
-| 2026-12-19 | `6a1d5d4` | 2D FFTs on contiguous data | 127 | 20 | 268.9 s | 3,739.7 | **+199% (2.99×)** |
-| 2026-12-19 | `b43ce3b` | tiled spread kernel | 127 | 40 ² | 241.3 s | 4,168.2 | **+11.5%** |
+| Date | Commit | What changed | bw | Threads | Time to index | Patterns/s | Change | vs OIM ³ |
+|---|---|---|---|---|---|---|---|---|
+| 2026-12-18 | `0c7e004` | GPU port with fast mode | 158 | 40 | ~1,528 s (from patterns/s) | 658 ¹ | first measurement | 0.88× |
+| 2026-12-18 | `04eaaf3` | same GPU code, bandwidth 127 | 127 | 20 | 858.4 s | 1,171.5 | baseline for the tuning below | 1.56× |
+| 2026-12-18 | `e8fbe2f` | skip guaranteed zeros in the GEMMs (`691c998`) | 127 | 20 | 805.1 s | 1,249.0 | **+6.6%** | 1.67× |
+| 2026-12-19 | `6a1d5d4` | 2D FFTs on contiguous data | 127 | 20 | 268.9 s | 3,739.7 | **+199% (2.99×)** | 4.99× |
+| 2026-12-19 | `b43ce3b` | tiled spread kernel | 127 | 40 ² | 241.3 s | 4,168.2 | **+11.5%** | 5.56× |
+
+¹ Reported by the user; the pasted log had no time line. The `0c7e004` run used bandwidth 158 and 40 threads, so it isn't directly comparable with the bandwidth-127 runs. A bandwidth-158 grid (315³) holds about 1.9× as many points as a bandwidth-127 grid (256³).
 
 ² 40 threads instead of 20. The run is GPU bound and the CPU threads were busy only 17% of the time, so the extra threads should account for little of the gain; a 20-thread run would confirm.
 
-¹ Reported by the user; the pasted log had no time line. The `0c7e004` run used bandwidth 158 and 40 threads, so it isn't directly comparable with the bandwidth-127 runs. A bandwidth-158 grid (315³) holds about 1.9× as many points as a bandwidth-127 grid (256³).
+³ Against OIM's reported ~750 patterns/s; see the next section for what that number does and doesn't cover.
+
+### Compared with OIM
+
+EDAX OIM is the indexing software these scans are usually run with. The only OIM figure so far is the user's report of **about 750 patterns/s**. The OIM version, the indexing method and its settings, and the computer it ran on aren't recorded yet. So treat the comparison as a guide, not a controlled benchmark.
+
+| | OIM (reported) | EMSphInx GPU, `b43ce3b` |
+|---|---|---|
+| Patterns/s | ~750 | 4,168.2 |
+| This scan (1,005,615 patterns) | ~1,341 s, about 22 min (estimate: patterns ÷ 750) | 241.3 s to index, 266 s with NPAR averaging |
+| Speed relative to OIM | 1× | about **5.6×** |
+| Hardware | not recorded | 2 × H100 PCIe, 20–40 CPU cores (Kamiak `camas`) |
+| Method | not recorded | spherical indexing: full SO(3) cross correlation at bandwidth 127, then Newton refinement |
+| Pattern averaging | not recorded | NPAR 7 × 7 |
+
+When EMSphInx passed OIM:
+- `0c7e004` at bandwidth 158 was a little slower than OIM (0.88×).
+- From `04eaaf3` on, at bandwidth 127, every GPU run has been faster than OIM: 1.56× at first, now 5.56×.
+
+**The confidence index isn't comparable.** EMSphInx writes its cross-correlation value into the CI column of the `.ang` file. That's a different quantity from OIM's voting-based CI, so the two CI maps can't be compared number for number. Compare orientation maps (IPF, phase) instead, for example by misorientation between the two maps point by point.
+
+To make this a fair benchmark, record for the OIM run:
+- the OIM version;
+- the indexing method (Hough, or dictionary or spherical indexing if licensed) and its settings (binning, Hough resolution, number of bands);
+- the computer (CPU, cores, GPU if used);
+- the time for this same S11 scan.
 
 ### How the time was spent in each run
 
@@ -207,3 +234,4 @@ Candidates, using the `6a1d5d4` profile (µs per correlation unless noted):
 2. Index the scan with the settings in section 1. The job log ends with the `to index (… pat/s)` line and the time breakdown.
 3. For a short test on part of the scan: `hpc/perftest.slurm` (see [README.md](README.md#performance-testing)).
 4. Add a row to [perf-history.csv](perf-history.csv) and update this page.
+5. Rebuild the PDF copy: `NODE_MODULES=/path/to/node_modules node hpc/perf_pdf.js hpc/PERFORMANCE.md hpc/PERFORMANCE.pdf` (needs Node.js with `marked`, `mermaid` and `playwright`; see the top of `hpc/perf_pdf.js`).
