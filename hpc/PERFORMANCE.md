@@ -2,7 +2,9 @@
 
 This page records how fast the GPU indexer is on a real scan and how it got there. Every number comes from a job log run on the WSU Kamiak `camas` partition. Numbers that were estimated rather than measured are marked as estimates. The raw numbers are also in [perf-history.csv](perf-history.csv), one row per run. A PDF copy is in [PERFORMANCE.pdf](PERFORMANCE.pdf).
 
-**Current state (commit `b43ce3b`, 2026-12-19):**
+**Reference bandwidth from now on: 151.** The user indexes at bandwidth 151 from here on, so later changes are compared at 151, against the `18582ca` run (3,175.1 patterns/s). The runs before that are at 127 (and the first at 158), and the history below keeps them as they were.
+
+**Best measured run at bandwidth 127 (commit `b43ce3b`, 2026-12-19):**
 
 | | |
 |---|---|
