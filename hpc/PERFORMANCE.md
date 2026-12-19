@@ -1,0 +1,178 @@
+# GPU indexing performance: history and current state
+
+This page records how fast the GPU indexer is on a real scan and how it got there. Every number comes from a job log run on the WSU Kamiak `camas` partition. Numbers that were estimated rather than measured are marked as estimates. The raw numbers are also in [perf-history.csv](perf-history.csv), one row per run.
+
+**Current state (commit `6a1d5d4`, 2026-12-19):**
+
+| | |
+|---|---|
+| Throughput | **3,739.7 patterns/s** on 2 × H100 PCIe |
+| Full scan (1,005,615 patterns) | **268.9 s** to index, 303 s including NPAR averaging |
+| Speed-up over the first GPU run at the same settings | **3.19×** (from 1,171.5 patterns/s) |
+| Compared with OIM on the same kind of scan (~750 patterns/s) | about **5×** |
+| Limit | GPU bound: both GPUs busy 100% of the time |
+| Search | full search at the full bandwidth; no coarse search, no shortcuts |
+
+## 1. Test setup
+
+All the full-scan runs below index the same scan with the same settings. Only the commit (and, for the first run, the bandwidth and thread count) changes.
+
+| Setting | Value |
+|---|---|
+| Scan | S11, cobalt, 1053 × 955 hex grid, read as a square grid: **1,005,615 patterns** |
+| Patterns | 120 × 120 px, 16 bit, EDAX `.up1` |
+| Phases | 2: Co beta (m3m, 4-fold, mirror) and Co alpha (6/mmm, 6-fold, mirror), so **2 correlations per pattern** |
+| Averaging | NPAR 7 × 7, done in memory before indexing (not counted in "to index") |
+| Bandwidth | 127 (grid side 256); the first run used 158 (side 315) |
+| Precision | fast mode: single-precision cross correlation, double-precision refinement (`--gpu-float`) |
+| GPUs | 2 × NVIDIA H100 PCIe 80 GB (sm_90, 114 SMs), node `sn18`; the cluster allows 2 GPUs per user |
+| GPU engines | 4 (2 per GPU), batch size 64 |
+| CPU threads | 20 (the first run used 40) |
+| Software | CUDA 12.2.0, gcc 11.5 |
+
+## 2. History
+
+### Throughput over time
+
+```mermaid
+xychart-beta
+    title "Full scan throughput (patterns/s, higher is better; OIM ~750 shown as a line)"
+    x-axis ["0c7e004 (bw158)", "04eaaf3", "e8fbe2f", "6a1d5d4"]
+    y-axis "patterns / s" 0 --> 4000
+    bar [658, 1171.5, 1249.0, 3739.7]
+    line [750, 750, 750, 750]
+```
+
+```mermaid
+xychart-beta
+    title "Time to index the full scan (s, lower is better)"
+    x-axis ["04eaaf3", "e8fbe2f", "6a1d5d4"]
+    y-axis "seconds" 0 --> 900
+    bar [858.4, 805.1, 268.9]
+```
+
+### Full-scan runs
+
+| Date | Commit | What changed | bw | Threads | Time to index | Patterns/s | Change |
+|---|---|---|---|---|---|---|---|
+| 2026-12-18 | `0c7e004` | GPU port with fast mode | 158 | 40 | ~1,528 s (from patterns/s) | 658 ¹ | first measurement |
+| 2026-12-18 | `04eaaf3` | same GPU code, bandwidth 127 | 127 | 20 | 858.4 s | 1,171.5 | baseline for the tuning below |
+| 2026-12-18 | `e8fbe2f` | skip guaranteed zeros in the GEMMs (`691c998`) | 127 | 20 | 805.1 s | 1,249.0 | **+6.6%** |
+| 2026-12-19 | `6a1d5d4` | 2D FFTs on contiguous data | 127 | 20 | 268.9 s | 3,739.7 | **+199% (2.99×)** |
+
+¹ Reported by the user; the pasted log had no time line. The `0c7e004` run used bandwidth 158 and 40 threads, so it isn't directly comparable with the bandwidth-127 runs. A bandwidth-158 grid (315³) holds about 1.9× as many points as a bandwidth-127 grid (256³).
+
+### How the time was spent in each run
+
+The indexer prints this breakdown at the end of every job. The seconds are summed over all CPU threads. Each thread prepares a pattern on the CPU, waits for a free GPU engine, then waits for the GPU's results.
+
+| | `0c7e004` bw158, 40 thr | `04eaaf3` | `e8fbe2f` | `6a1d5d4` |
+|---|---|---|---|---|
+| CPU: process + back project + SHT | 3,263.4 s (5.3%) | 1,648.8 s (9.6%) | 1,677.8 s (10.4%) | 1,650.6 s (30.7%) |
+| waiting for a free GPU engine | 51,649.0 s (84.6%) | 12,073.0 s (70.4%) | 11,190.1 s (69.5%) | 2,646.1 s (49.2%) |
+| GPU: cross correlation + peaks | 5,916.8 s (9.7%) | 3,317.5 s (19.3%) | 3,103.8 s (19.3%) | 958.5 s (17.8%) |
+| GPU: refinement | 190.6 s (0.3%) | 114.3 s (0.7%) | 114.9 s (0.7%) | 115.7 s (2.2%) |
+| read patterns, peak interpolation, assemble | 4.0 s | 3.8 s | 6.9 s | 3.9 s |
+| GPU engines busy | 100% | 100% | 100% | 100% |
+| CPU threads busy preparing patterns | 5% | 10% | 10% | 31% |
+
+All four runs are GPU bound: the GPUs never wait for the CPU. The CPU's own work stayed the same (about 1,650 s at bandwidth 127, about 600 patterns/s per thread), while the time spent waiting on the GPU fell by 4.6×.
+
+### GPU throughput per device
+
+Because every run is GPU bound, the overall rate shows how fast each GPU works through the correlations (2 per pattern). This is wall-clock time per correlation per GPU, with both of the GPU's engines overlapping:
+
+| Commit | bw | Patterns/s per GPU | Wall time per correlation per GPU |
+|---|---|---|---|
+| `0c7e004` | 158 | 329 | ~1,520 µs |
+| `04eaaf3` | 127 | 586 | 854 µs |
+| `e8fbe2f` | 127 | 624 | 801 µs |
+| `6a1d5d4` | 127 | 1,870 | 267 µs |
+
+### Changes, in order
+
+**2026-12-07, `de90158`: GPU port.** The cross correlation moved to CUDA: the spectrum is filled with cuBLAS GEMMs, the 3D correlation grid comes from cuFFT, and the peak search and Newton refinement run on the GPU. Several GPUs and several engines per GPU are used through an engine pool. A first microbenchmark on one H100 (`TestGpuXCorr`, bandwidth 53, 256 patterns, one phase, double precision, first-call overhead included):
+
+| | CPU, 1 thread | GPU |
+|---|---|---|
+| interpolated | 71.3 patterns/s | 4,769.8 patterns/s |
+| refined | 50.2 patterns/s | 5,369.5 patterns/s |
+
+**2026-12-09, `0847740`: regression suite.** `hpc/regress.sh` compares GPU against CPU on synthetic scans (fast mode against double precision was added to it later). It has to pass before a speed change counts (see section 4).
+
+**2026-12-15, `38e53cf`: fast mode (`--gpu-float`).** The big correlation grid (GEMM, scatter, FFT, peak search) runs in single precision; the reference tables are built in double and rounded once, and refinement stays in double. The H100's FP64 tensor cores already make the double-precision GEMMs fast, so fast mode mainly speeds up the FFT and memory traffic. It's the mode used in all the runs above.
+
+**2026-12-18, `0b92464` and `d95ac02`: measuring tools.** The job log now prints the time breakdown above, and `hpc/perftest.slurm` runs a scan at several bandwidths, precisions and thread counts.
+
+**2026-12-18, `691c998`: skip guaranteed zeros (+6.6%).** The reference spectrum of a crystal with an n-fold axis is zero unless the order m is a multiple of n, and with an equatorial mirror half of what is left is also zero. The GEMMs now only multiply the non-zero part, in compact tables per parity group. The CPU code already skipped these. The results are identical, because the skipped values are exact zeros.
+
+**2026-12-18, `82bd0b1`: GPU profiling.** `PROFILE=1` (or `only`) in `perftest.slurm` runs one setting under Nsight Systems and prints the GPU time per step (`hpc/gpuprofile.py`).
+
+**2026-12-19, `6a1d5d4`: contiguous FFT layout (2.99×).** The profile below showed the 2D FFT taking 84% of GPU time. It was reading its data with a stride of 129 elements. The non-zero spectrum columns now go into a contiguous buffer, cuFFT transforms them there in one batched call per pattern, and a light kernel spreads them back into the full grid for the last 1D FFT. It's the same FFT on the same numbers, so only the rounding order changes.
+
+## 3. GPU profile
+
+**Profile of `e8fbe2f`, before the FFT change.** Job 32166464: one H100, bandwidth 127, fast mode, 20 threads, the first 5 rows of the scan (5,265 patterns, 10,530 correlations), 593.9 patterns/s on one GPU (short run, start-up included).
+
+| Step | GPU time | Share | µs per correlation | Launches |
+|---|---|---|---|---|
+| build pattern tables (GN) | 289.6 ms | 2.1% | 27.5 | 1,328 |
+| GEMM (cuBLAS) | 320.4 ms | 2.3% | 30.4 | 21,082 |
+| scatter into spectrum | 906.4 ms | 6.5% | 86.1 | 1,328 |
+| **FFT (cuFFT)** | **11,727.0 ms** | **83.5%** | **1,113.7** | 31,590 |
+| peak search | 335.4 ms | 2.4% | 31.9 | 332 |
+| refinement | 470.5 ms | 3.3% | 89.4 per pattern | 1,000 |
+| correlation total | 13,578.9 ms | 96.6% | 1,289.5 | |
+
+The top kernel was the strided 2D FFT, `regular_fft<256…>`: 72.6% of all GPU time on its own (21,060 launches, 10,207 ms). Next came the 1D C2R FFT, `vector_fft_symm_c2r` (10.8%), then the scatter kernel (6.5%). `6a1d5d4` targeted the first.
+
+**Profile of `6a1d5d4`: not run yet.** The breakdown in section 2 implies the GPU now spends about a third as long per correlation (267 µs against 801 µs wall time per GPU), but which step now leads has to come from a new profile. Run:
+
+```bash
+cd ~ && sbatch --export=ALL,PROFILE=only,BWS=127,MODES=float,THREADS=20,PATTERNS=5000 ~/EMSphInx/hpc/perftest.slurm ~/emsphinx-scans/S11_R_M_4000x_0p03um_20kev_ana50/S11_R_M_4000x_0p03um_20kev_ana50.nml
+```
+
+## 4. Accuracy along the way
+
+A speed change only counts if the results stay the same. Latest full GPU regression run on camas, 2026-12-18 (`hpc/regress.slurm`, ALL PASSED, on a build from before `6a1d5d4`):
+
+| Check | Result |
+|---|---|
+| `TestGpuXCorr` double, bw 53 / 68 / 88 / 128 | PASS |
+| `TestGpuXCorr --gpu-float`, bw 53 / 88 / 150 | PASS |
+| synthetic scans, GPU vs CPU (4 cases) | max 2.958e-6°, median 0° |
+| synthetic scans, fast mode vs double GPU (4 cases) | max 2.958e-6°, median 0° |
+| synthetic scans, CPU vs ground truth | mean 0.41–0.51°, as the CPU code always gave |
+| noisy scan, points more than 3° off: raw / NPAR / NLPAR | 30.17% / 9.333% / 3.667% |
+| noisy scan with NLPAR, GPU vs CPU | max 0° |
+
+Along the way:
+- A `--gpu-float` run at bandwidth 150 reported 2 of 16 mismatches, off by exactly 90°. Those were symmetry-equivalent orientations of the same peak. `4b4b6e4` made the test count them as matches.
+- Building the Wigner tables directly in float overflowed at bandwidth 150. Fast mode builds them in double and rounds once.
+- `691c998` and `6a1d5d4` pass `TestGpuMath`, which emulates the new GPU data layout on the CPU and compares it with the reference correlation (max relative error 8e-16).
+
+**Still to do for `6a1d5d4`:** the GPU regression run on camas (**Run regression tests (GPU)** in the app, or `sbatch hpc/regress.slurm`).
+
+## 5. Where the time goes now and what's next
+
+With `6a1d5d4` the GPU is still the limit, but the margin is smaller:
+- The CPU threads are now busy 31% of the time, up from 10%.
+- At bandwidth 127, preparing a pattern on the CPU (image processing, back projection, SHT) runs at about 600 patterns/s per thread. With 20 threads, that puts the CPU ceiling at roughly **12,000 patterns/s** (estimate). The GPU side can get about 3× faster before the CPU becomes the limit.
+- Refinement is now about 11% of the GPU-side thread time (115.7 s against 958.5 s), up from 3%.
+
+Candidates, in the order to try them once the new profile is in:
+
+| Candidate | Changes results? | Expected gain |
+|---|---|---|
+| One batched FFT plan per batch, instead of one launch per pattern | no | depends on the new profile |
+| Faster 1D C2R FFT (10.8% before; likely a bigger share now) | no | depends on the new profile |
+| Fuse scatter and spread (scatter was 6.5% before) | no | small to moderate |
+| Coarse search: index at low bandwidth, refine at full bandwidth, with a safety check | possibly, rarely; needs validation | about 2.5–4× (estimate) |
+| Use 4 GPUs | no | about 2× (estimate), but the cluster allows 2 per user |
+
+## 6. Reproducing a measurement
+
+1. Build the commit on camas (**Update & build** in the app, or `hpc/build.slurm`).
+2. Index the scan with the settings in section 1. The job log ends with the `to index (… pat/s)` line and the time breakdown.
+3. For a short test on part of the scan: `hpc/perftest.slurm` (see [README.md](README.md#performance-testing)).
+4. Add a row to [perf-history.csv](perf-history.csv) and update this page.

@@ -203,6 +203,8 @@ example to compare EMSphInx with OIM's own indexing.
 
 ## Performance testing
 
+Measured speed over time, the current time breakdown and the next tuning candidates are in [PERFORMANCE.md](PERFORMANCE.md).
+
 Every GPU job log ends with a time breakdown after the `pat/s` line: time spent reading patterns, preparing
 them on the CPU (image processing, back projection, spherical harmonic transform), waiting for a GPU, in the
 GPU cross correlation and in refinement, how busy the GPU and the CPU threads were, and whether the job was
