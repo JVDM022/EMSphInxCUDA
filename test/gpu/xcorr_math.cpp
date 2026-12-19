@@ -112,8 +112,12 @@ std::vector<Real> emulateGpuGrid(const size_t bw, std::complex<Real> const * flm
 		}
 
 } else {
-		//same layout as the CUDA kernels: compact tables per parity group, GEMMs over j >= k only
+		//same layout as the CUDA kernels: compact tables per parity group, GEMMs over j >= k only, results scattered
+		//into separate contiguous columns [col][k][n] (col = m / nf), 2D FFTs of the columns, then spread into fxc
 		const gm::Compact cp(bw, nf, mir);
+		const size_t cols = (bwP + nf - 1) / nf;
+		fft::vector< std::complex<Real> > fcol(cols * slP * slP, std::complex<Real>(0));
+		gm::Cplx<Real>* pCol = (gm::Cplx<Real>*)fcol.data();
 		for(size_t q = 0; q < cp.groups(); q++) {
 			const size_t nm = cp.rows(q), nj = cp.cols(q);
 			if(0 == nm || 0 == nj) continue;
@@ -132,11 +136,17 @@ std::vector<Real> emulateGpuGrid(const size_t bw, std::complex<Real> const * flm
 							v  .x += p0.x; v  .y += p0.y;
 							vnc.x += p1.x; vnc.y += p1.y;
 						}
-						gm::scatterFxc(pFxc, slP, bwP, k, n, cp.mOf(q, i), v, vnc);
+						const size_t m = cp.mOf(q, i);
+						gm::scatterCol(pCol + (m / nf) * slP * slP, slP, k, n, m, v, vnc);
 					}
 				}
 			}
 		}
+		int n2[2] = {(int)slP, (int)slP};
+		fftw_plan p2 = fftw_plan_many_dft(2, n2, (int)cols, (fftw_complex*)fcol.data(), NULL, 1, (int)(slP * slP), (fftw_complex*)fcol.data(), NULL, 1, (int)(slP * slP), FFTW_BACKWARD, FFTW_ESTIMATE);
+		fftw_execute(p2);
+		fftw_destroy_plan(p2);
+		for(size_t row = 0; row < slP * slP; row++) for(size_t m = 0; m < bwP; m++) fxc[row * bwP + m] = (m % nf == 0) ? fcol[(m / nf) * slP * slP + row] : std::complex<Real>(0);//spread kernel
 	}
 
 	//separable inverse fft with the cuFFT plan parameters (emulated with fftw plan_many)
@@ -145,9 +155,11 @@ std::vector<Real> emulateGpuGrid(const size_t bw, std::complex<Real> const * flm
 		int n2[2] = {(int)slP, (int)slP};
 		int nb2[2] = {(int)slP, (int)slP};
 		const int cols = (int)((bwP + nf - 1) / nf);
+		if(!compact) {
 		fftw_plan p2 = fftw_plan_many_dft(2, n2, cols, (fftw_complex*)fxc.data(), nb2, (int)bwP, (int)nf, (fftw_complex*)fxc.data(), nb2, (int)bwP, (int)nf, FFTW_BACKWARD, FFTW_ESTIMATE);
 		fftw_execute(p2);
 		fftw_destroy_plan(p2);
+		}
 
 		int n1[1] = {(int)slP};
 		int ib[1] = {(int)bwP};

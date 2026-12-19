@@ -198,22 +198,40 @@ namespace emsphinx {
 				}
 			}
 
-			//@brief: scatter the GEMM results of parity group q for slices k0 <= k < k0 + kn into the FFT of the cross correlation
+			//@brief: scatter the GEMM results of parity group q for slices k0 <= k < k0 + kn into the columns of the
+			//        FFT of the cross correlation: fcol[p][m / nf][k][n] (cols columns per pattern, see spreadKernel)
+			//@note : n is the fastest index so that neighboring threads write neighboring elements of a column
 			template <typename Real>
-			__global__ void scatterKernel(gm::Cplx<Real> const * c, const gm::Compact cp, const size_t q, const size_t k0, const size_t kn, const size_t np, const size_t slP, const size_t bwP, gm::Cplx<Real> * fxc) {
+			__global__ void scatterKernel(gm::Cplx<Real> const * c, const gm::Compact cp, const size_t q, const size_t k0, const size_t kn, const size_t np, const size_t slP, const size_t cols, gm::Cplx<Real> * fcol) {
 				const size_t bw    = cp.bw, nm = cp.rows(q);
-				const size_t total = kn * np * bw * nm;
+				const size_t total = kn * np * nm * bw;
 				const size_t rows  = np * 2 * bw;
-				const size_t vol   = slP * slP * bwP;
+				const size_t area  = slP * slP;
 				for(size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < total; i += (size_t)gridDim.x * blockDim.x) {
-					const size_t r  = i % nm;
-					const size_t n  = (i / nm) % bw;
-					const size_t p  = (i / (nm * bw)) % np;
-					const size_t kk =  i / (nm * bw * np);
+					const size_t n  = i % bw;
+					const size_t r  = (i / bw) % nm;
+					const size_t p  = (i / (bw * nm)) % np;
+					const size_t kk =  i / (bw * nm * np);
 					gm::Cplx<Real> const * pc = c + kk * rows * nm;
 					const gm::Cplx<Real> v    = pc[((p * 2 + 0) * bw + n) * nm + r];
 					const gm::Cplx<Real> vncU = pc[((p * 2 + 1) * bw + n) * nm + r];
-					gm::scatterFxc(fxc + p * vol, slP, bwP, k0 + kk, n, cp.mOf(q, r), v, vncU);
+					const size_t m = cp.mOf(q, r);
+					gm::scatterCol(fcol + (p * cols + m / cp.nf) * area, slP, k0 + kk, n, m, v, vncU);
+				}
+			}
+
+			//@brief: spread the (2D transformed) columns into the layout of the real FFT: fxc[p][k][n][m] = fcol[p][m / nf][k][n]
+			//        for m % nf == 0 and zero for the other m (systemic zeros of the rotational symmetry)
+			//@note : writes every element of fxc (no separate zeroing), m fastest so the writes are contiguous
+			template <typename Real>
+			__global__ void spreadKernel(gm::Cplx<Real> const * fcol, const size_t np, const size_t cols, const size_t nf, const size_t slP, const size_t bwP, gm::Cplx<Real> * fxc) {
+				const size_t area  = slP * slP;
+				const size_t total = np * area * bwP;
+				for(size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < total; i += (size_t)gridDim.x * blockDim.x) {
+					const size_t m   = i % bwP;
+					const size_t row = (i / bwP) % area;
+					const size_t p   =  i / (bwP * area);
+					fxc[i] = (0 == m % nf) ? fcol[(p * cols + m / nf) * area + row] : gm::Cplx<Real>{0, 0};
 				}
 			}
 
@@ -427,6 +445,8 @@ namespace emsphinx {
 			size_t gridLen() const {return bwP * slP * slP;}
 			size_t gridStr() const {return (gridLen() + 63) / 64 * 64;}//per pattern stride of real grids (cuFFT needs aligned real pointers)
 			size_t fxcLen () const {return slP * slP * bwP;}
+			size_t cols   (const int nf) const {return (bwP + nf - 1) / nf;}//non zero columns of a phase's spectrum
+			size_t colMax () const {size_t c = 0; for(const auto& p : phases) c = std::max(c, cols(p->nf)); return c;}
 		};
 
 		template <typename Real>
@@ -503,6 +523,7 @@ namespace emsphinx {
 			DevBuf< gm::Cplx<C> >      gln ;//spectra in precision C (only when C differs from the input precision)
 			DevBuf< gm::Cplx<C> >      gn  ;
 			DevBuf< gm::Cplx<C> >      cm  ;
+			DevBuf< gm::Cplx<C> >      fcol;//non zero columns of the spectra, contiguous for the 2D FFTs ([p][col][k][n])
 			DevBuf< gm::Cplx<C> >      fxc ;
 			DevBuf< C           >      xc  ;
 			DevBuf< C           >      pv  ;
@@ -520,9 +541,10 @@ namespace emsphinx {
 			}
 
 			//@brief: bytes needed per pattern of batch
-			static size_t bytesPerPattern(const size_t bw, const size_t slP, const size_t bwP, const size_t kc, const size_t nPrt, const size_t nPhs, const bool ownGln) {
+			static size_t bytesPerPattern(const size_t bw, const size_t slP, const size_t bwP, const size_t kc, const size_t nPrt, const size_t nPhs, const bool ownGln, const size_t colMax) {
 				return sizeof(gm::Cplx<C>) * ((ownGln ? bw * bw : 0) //gln copy
 				                            + kc * 2 * bw * bw * 2 //gn + cm
+				                            + slP * slP * colMax   //fcol
 				                            + slP * slP * bwP     )//fxc
 				     + sizeof(C) * (bwP * slP * slP + 64)          //xc (padded stride)
 				     + (sizeof(C) + sizeof(uint64_t)) * nPrt       //arg max partials
@@ -536,6 +558,7 @@ namespace emsphinx {
 				if(ownGln) gln.resize(maxBatch * bw * bw);
 				gn  .resize(kc * maxBatch * 2 * bw * bw);
 				cm  .resize(kc * maxBatch * 2 * bw * bw);
+				fcol.resize(maxBatch * d.colMax() * d.slP * d.slP);
 				fxc .resize(maxBatch * d.fxcLen());
 				xc  .resize(maxBatch * d.gridStr());
 				pv  .resize(maxBatch * nPrt);
@@ -555,11 +578,11 @@ namespace emsphinx {
 				}
 				for(const auto& p : d.phases) {
 					if(c2c.count(p->nf)) continue;
+					//2D transforms of the non zero columns, each contiguous (columns that are systemic zeros from rotational symmetry are skipped)
 					int n[2]  = {slP, slP};
-					int nb[2] = {slP, slP};
-					const int cols = (bwP + p->nf - 1) / p->nf;//skip columns that are systemic zeros from rotational symmetry
+					const int cols = (int)d.cols(p->nf);
 					cufftHandle h;
-					check(cufftPlanMany(&h, 2, n, nb, bwP, p->nf, nb, bwP, p->nf, Lib<C>::c2c, cols), "complex FFT plan");
+					check(cufftPlanMany(&h, 2, n, NULL, 1, slP * slP, NULL, 1, slP * slP, Lib<C>::c2c, cols), "complex FFT plan");
 					check(cufftSetStream(h, strm), "complex FFT stream");
 					c2c[p->nf] = h;
 				}
@@ -584,8 +607,11 @@ namespace emsphinx {
 				const size_t xStr = d.gridStr();
 				const size_t rows = np * 2 * bw;
 
-				//zero spectra (systemic zeros and zero padding are never written)
-				check(cudaMemsetAsync(fxc.ptr, 0, sizeof(gm::Cplx<C>) * vol * np, strm), "zeroing spectra");
+				const size_t cols = d.cols(nf);
+				const size_t area = slP * slP;
+
+				//zero the columns (zero padding is never written)
+				check(cudaMemsetAsync(fcol.ptr, 0, sizeof(gm::Cplx<C>) * cols * area * np, strm), "zeroing spectra");
 
 				//build FFT of cross correlation slice by slice, for each parity group of rows
 				for(size_t q = 0; q < cp.groups(); q++) {
@@ -610,16 +636,21 @@ namespace emsphinx {
 							                   gn.ptr + kk * rows * nj + t0, (int)nj,
 							                   ck, (int)nm), "spectra GEMM");
 						}
-						scatterKernel<C><<<gridFor(kn * np * bw * nm, 256), 256, 0, strm>>>(cm.ptr, cp, q, k0, kn, np, slP, bwP, fxc.ptr);
+						scatterKernel<C><<<gridFor(kn * np * bw * nm, 256), 256, 0, strm>>>(cm.ptr, cp, q, k0, kn, np, slP, cols, fcol.ptr);
 						check(cudaGetLastError(), "scattering spectra");
 					}
 				}
 
-				//inverse FFT (z and y complex transforms of non zero columns, then real transforms along x for the lower half of euler space)
+				//inverse FFT: complex transforms over (k, n) of the non zero columns, spread into the real FFT layout,
+				//then real transforms along m for the lower half of euler space
 				cufftHandle p2 = c2c.at(nf);
 				for(size_t p = 0; p < np; p++) {
-					const cufftResult e2 = Lib<C>::execC2C(p2 , fxc.ptr + p * vol                 );
+					const cufftResult e2 = Lib<C>::execC2C(p2, fcol.ptr + p * cols * area);
 					if(CUFFT_SUCCESS != e2) check(e2, ("2D inverse FFT (pattern " + std::to_string(p) + " of " + std::to_string(np) + ")").c_str());
+				}
+				spreadKernel<C><<<gridFor(np * vol, 256), 256, 0, strm>>>(fcol.ptr, np, cols, (size_t)nf, slP, bwP, fxc.ptr);
+				check(cudaGetLastError(), "spreading spectra");
+				for(size_t p = 0; p < np; p++) {
 					const cufftResult e1 = Lib<C>::execC2R(c2r, fxc.ptr + p * vol, xc.ptr + p * xStr);
 					if(CUFFT_SUCCESS != e1) check(e1, ("1D inverse real FFT (pattern " + std::to_string(p) + " of " + std::to_string(np) + ")").c_str());
 				}
@@ -674,8 +705,8 @@ namespace emsphinx {
 				const DeviceData<Real>& d = *dd;
 				const size_t nPh = d.phases.size();
 				const size_t gl  = sizeof(gm::Cplx<Real>) * d.bw * d.bw * 2;//full precision spectra (device + host)
-				if(d.low) return gl + sizeof(Peak<Real>) * nPh + Pipe<float>::bytesPerPattern(d.bw, d.slP, d.bwP, kc, nPrt, nPh, true );
-				else      return gl                            + Pipe<Real >::bytesPerPattern(d.bw, d.slP, d.bwP, kc, nPrt, nPh, false);
+				if(d.low) return gl + sizeof(Peak<Real>) * nPh + Pipe<float>::bytesPerPattern(d.bw, d.slP, d.bwP, kc, nPrt, nPh, true , d.colMax());
+				else      return gl                            + Pipe<Real >::bytesPerPattern(d.bw, d.slP, d.bwP, kc, nPrt, nPh, false, d.colMax());
 			}
 
 			void sync() {check(cudaStreamSynchronize(strm), "stream synchronize");}

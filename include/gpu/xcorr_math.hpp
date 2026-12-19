@@ -178,6 +178,33 @@ namespace emsphinx {
 				}
 			}
 
+			//@brief     : scatter a pair of dot products into one column (fixed m) of the fourier transform of the cross correlation
+			//@param col : the column m of a pattern's spectrum, slP * slP complex values ([k][n] with n fastest), the layout
+			//             in which the GPU runs the 2D (k, n) inverse FFTs before the columns are spread into [k][n][m]
+			//@note      : writes the same values to the same (k, n) as scatterFxc does for column m (fxc[(k * slP + n) * bwP + m])
+			template <typename Real>
+			EM_HD void scatterCol(Cplx<Real> * col, const size_t slP, const size_t k, const size_t n, const size_t m, const Cplx<Real> v, const Cplx<Real> vncU) {
+				const bool flip = ((k + m) % 2) != 0;
+				const Cplx<Real> vnc = flip ? Cplx<Real>{-vncU.x, -vncU.y} : vncU;
+				const Cplx<Real> vN  {-v  .x, -v  .y};
+				const Cplx<Real> vncN{-vnc.x, -vnc.y};
+				const bool posK  = k > 0;
+				const bool posN  = n > 0;
+				const bool match = 0 == (m + n) % 2;
+				const size_t kN = posK ? slP - k : 0;//index of slice -k
+				const size_t nN = posN ? slP - n : 0;//index of row   -n
+				if(posK && posN) {
+					col[k  * slP + n ] = v  ;
+					col[kN * slP + nN] = vnc;
+					col[kN * slP + n ] = match ? v   : vN  ;
+					col[k  * slP + nN] = match ? vnc : vncN;
+				} else {
+					col[k * slP + n] = v;
+					if     (posK) col[kN * slP + n ] = match ? v   : vN  ;
+					else if(posN) col[k  * slP + nN] = match ? vnc : vncN;
+				}
+			}
+
 			////////////////////////////////////////////////////////////////////////
 			//                         Peak extraction                            //
 			////////////////////////////////////////////////////////////////////////
