@@ -1,6 +1,6 @@
 # EMSphInx Remote: Windows edition
 
-The same app as in [`../mac`](../mac/README.md) (log in to Kamiak, upload patterns, submit GPU jobs,
+The same app as on the Mac ([`../mac`](../mac/README.md); both run the shared code in [`../app`](../app)) (log in to Kamiak, upload patterns, submit GPU jobs,
 watch them, download results), running on a Windows 10/11 PC. The page opens in your browser;
 the server only listens on 127.0.0.1.
 

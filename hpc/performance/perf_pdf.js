@@ -1,7 +1,7 @@
-// Render hpc/PERFORMANCE.md (tables and mermaid charts) to hpc/PERFORMANCE.pdf with headless Chromium.
+// Render hpc/performance/PERFORMANCE.md (tables and mermaid charts) to hpc/performance/PERFORMANCE.pdf with headless Chromium.
 //
 //   npm install marked@12 mermaid@11 playwright     (in any folder; set NODE_MODULES to its node_modules)
-//   NODE_MODULES=/path/to/node_modules node hpc/perf_pdf.js hpc/PERFORMANCE.md hpc/PERFORMANCE.pdf
+//   NODE_MODULES=/path/to/node_modules node hpc/performance/perf_pdf.js hpc/performance/PERFORMANCE.md hpc/performance/PERFORMANCE.pdf
 //
 const fs = require('fs'), path = require('path');
 const [,, inp, out] = process.argv;

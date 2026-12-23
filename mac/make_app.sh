@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build "EMSphInx Remote.app" (double-click to start) from this folder.
+# Build "EMSphInx Remote.app" (double-click to start) from the shared app code in ../app.
 #
 #   ./make_app.sh                 # creates ~/Applications/EMSphInx Remote.app
 #   ./make_app.sh /Applications   # or somewhere else
@@ -9,6 +9,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC="$HERE/../app"  # the app's code, shared with the Windows app
 DEST="${1:-$HOME/Applications}"
 APP="$DEST/EMSphInx Remote.app"
 
@@ -17,7 +18,7 @@ mkdir -p "$DEST"
 pkill -f "EMSphInx Remote.app/Contents/Resources/emsphinx_remote.py" 2>/dev/null && sleep 1 || true
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$HERE/emsphinx_remote.py" "$HERE/preview.py" "$HERE/ui.html" "$HERE/osc2ang.py" "$APP/Contents/Resources/"
+cp "$SRC/emsphinx_remote.py" "$SRC/preview.py" "$SRC/ui.html" "$SRC/osc2ang.py" "$APP/Contents/Resources/"
 [[ -f "$HERE/../icons/sphinx.icns" ]] && cp "$HERE/../icons/sphinx.icns" "$APP/Contents/Resources/AppIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'

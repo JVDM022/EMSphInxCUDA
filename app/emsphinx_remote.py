@@ -36,12 +36,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 WINDOWS = sys.platform == "win32"
 
+# app/ holds the code both apps share; windows/ the parts only the Windows app uses (image-folder scans)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import preview  # noqa: E402  (local previews: IPF map and processed patterns)
-try:
-	import jpgscan  # noqa: E402  (scans stored as one image per pattern)
-except ImportError:  # the Mac app bundle doesn't include it
-	jpgscan = None
+jpgscan = None
+if WINDOWS:
+	sys.path.insert(1, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "windows"))
+	try:
+		import jpgscan  # noqa: E402  (scans stored as one image per pattern)
+	except ImportError:
+		jpgscan = None
 
 # scans stored as a folder of images (one per pattern) are supported by the Windows app only
 IMAGES = WINDOWS and jpgscan is not None
@@ -1712,7 +1716,7 @@ def code_version():
 	"""Fingerprint of this app's files, so a rebuilt app replaces a still-running older copy."""
 	h = hashlib.md5()
 	here = os.path.dirname(os.path.abspath(__file__))
-	for f in ("emsphinx_remote.py", "ui.html", "osc2ang.py", "preview.py", "jpgscan.py"):
+	for f in ("emsphinx_remote.py", "ui.html", "osc2ang.py", "preview.py", os.path.join("..", "windows", "jpgscan.py")):
 		try:
 			with open(os.path.join(here, f), "rb") as fh:
 				h.update(fh.read())

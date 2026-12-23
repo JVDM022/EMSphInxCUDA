@@ -389,6 +389,6 @@ Candidates, using the `18582ca` profile at 127 and the `8134e64` profile at 151 
 
 1. Build the commit on camas (**Update & build** in the app, or `hpc/build.slurm`).
 2. Index the scan with the settings in section 1. The job log ends with the `to index (… pat/s)` line and the time breakdown.
-3. For a short test on part of the scan: `hpc/perftest.slurm` (see [README.md](README.md#performance-testing)).
+3. For a short test on part of the scan: `hpc/perftest.slurm` (see [README.md](../README.md#performance-testing)).
 4. Add a row to [perf-history.csv](perf-history.csv) and update this page.
-5. Rebuild the PDF copy: `NODE_MODULES=/path/to/node_modules node hpc/perf_pdf.js hpc/PERFORMANCE.md hpc/PERFORMANCE.pdf` (needs Node.js with `marked`, `mermaid` and `playwright`; see the top of `hpc/perf_pdf.js`).
+5. Rebuild the PDF copy: `NODE_MODULES=/path/to/node_modules node hpc/performance/perf_pdf.js hpc/performance/PERFORMANCE.md hpc/performance/PERFORMANCE.pdf` (needs Node.js with `marked`, `mermaid` and `playwright`; see the top of `hpc/performance/perf_pdf.js`).

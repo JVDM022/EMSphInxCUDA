@@ -5,8 +5,8 @@ SO(3) cross-correlation: one 3D FFT of size `slP^3` (slP ≈ 2·bandwidth) per p
 followed by peak finding and, optionally, Newton refinement. All of that now runs on the GPU. The
 CPU threads only do image processing and the forward spherical harmonic transform for each pattern.
 
-> Prefer clicking to typing? [mac/README.md](../mac/README.md) describes a Mac app that logs in, uploads,
-> submits, monitors and downloads jobs for you, and can install or update the build on the cluster.
+> Prefer clicking to typing? The EMSphInx Remote app logs in, uploads, submits, monitors and downloads jobs
+> for you, and can install or update the build on the cluster: [Mac](../mac/README.md), [Windows](../windows/README.md).
 
 ## What runs where
 
@@ -203,7 +203,7 @@ example to compare EMSphInx with OIM's own indexing.
 
 ## Performance testing
 
-Measured speed over time, the current time breakdown and the next tuning candidates are in [PERFORMANCE.md](PERFORMANCE.md).
+Measured speed over time, the current time breakdown and the next tuning candidates are in [performance/PERFORMANCE.md](performance/PERFORMANCE.md) (PDF copy and the raw numbers in the same folder).
 
 Every GPU job log ends with a time breakdown after the `pat/s` line: time spent reading patterns, preparing
 them on the CPU (image processing, back projection, spherical harmonic transform), waiting for a GPU, in the

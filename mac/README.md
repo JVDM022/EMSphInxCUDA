@@ -23,7 +23,7 @@ Everything on the cluster happens over ordinary `ssh`/`scp`. The app is a local 
 
 2. **opkssh**, for the WSU login. Run WSU's script (`install_opkssh_mac_or_linux.sh`) once. It installs `opkssh` and sets up the `kamiak` provider.
 
-3. **Get this folder onto your Mac** and build the app:
+3. **Get this repository onto your Mac** and build the app (`make_app.sh` packs the shared code in `app/` into the app):
 
    ```bash
    git clone -b claude/great-goldberg-etnn26 https://github.com/jvdm022/emsphinxcuda.git ~/EMSphInx-mac
@@ -85,7 +85,7 @@ Change these on the Connection tab:
 The same thing can be run from Terminal, without building the app:
 
 ```bash
-python3 mac/emsphinx_remote.py
+python3 app/emsphinx_remote.py
 ```
 
 It also runs on Linux. With host `local` it drives a Slurm cluster from a login node itself.
@@ -110,7 +110,7 @@ real scans, and it writes the same bytes as that converter. The `.osc` format is
 If a scan doesn't convert, export an `.ang` from OIM instead. To convert on the command line:
 
 ```bash
-python3 mac/osc2ang.py scan.osc scan.ang
+python3 app/osc2ang.py scan.osc scan.ang
 ```
 
 ## Fast mode (precision)

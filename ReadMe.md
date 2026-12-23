@@ -1,5 +1,34 @@
 ![EMSphInx Logo](icons/sphinx.png)
 
+# EMSphInx GPU (this repository)
+
+EMSphInx with a CUDA GPU indexer for HPC clusters (WSU Kamiak), plus the **EMSphInx Remote** app that runs
+the cluster for you from a Mac or a Windows PC. Start here:
+
+| You want to | Go to |
+|---|---|
+| Index scans from a **Mac** | [mac/README.md](mac/README.md): install, build the app (`cd mac && ./make_app.sh`), first run |
+| Index scans from a **Windows** PC | [windows/README.md](windows/README.md): install, shortcut, Windows-only features (image-folder scans) |
+| Build or run the GPU indexer on the **cluster** by hand | [hpc/README.md](hpc/README.md) |
+| See how fast it is | [hpc/performance/PERFORMANCE.md](hpc/performance/PERFORMANCE.md) ([PDF](hpc/performance/PERFORMANCE.pdf)) |
+
+How the repository is laid out:
+
+| Folder | What's in it |
+|---|---|
+| `mac/` | Mac only: `make_app.sh` (builds `EMSphInx Remote.app`) and the Mac README |
+| `windows/` | Windows only: the launcher (`EMSphInx Remote.bat`), `make_shortcut.ps1`, `jpgscan.py` (image-folder scans) and the Windows README |
+| `app/` | the app itself, shared by Mac and Windows: `emsphinx_remote.py`, the page `ui.html`, previews and the `.osc` converter |
+| `hpc/` | cluster scripts: build, job scripts, regression and performance tests; `hpc/performance/` holds the performance report |
+| `src/`, `include/`, `programs/`, `test/` | the EMSphInx code with the GPU indexer (`src/gpu`, `include/gpu`) |
+| `SHTdatabase-master/`, `data/` | master patterns |
+| `documentation/`, `icons/`, `scripts/`, `depends/` | from the original EMSphInx |
+
+The original EMSphInx README follows.
+
+---
+
+
 # EMSphInx
 *EMSphInx* is a collection of modules and programs that can be used to index a variety of diffraction patterns, ranging from EBSD to TKD, ECP, and x-ray Laue patterns. EMSphInx is currently a public beta; please report bugs to the issue tracker. If you use these programs for research, consider citing the corresponding papers:
 
@@ -44,9 +73,7 @@ This fork can run the cross correlation, peak search and refinement on NVIDIA GP
 
 > IndexEBSD --gpu scan.nml
 
-See [hpc/README.md](hpc/README.md) for HPC build instructions, Slurm job scripts, tuning and memory requirements. Measured GPU performance and its history: [hpc/PERFORMANCE.md](hpc/PERFORMANCE.md).
-
-To submit and download jobs from a Mac without the terminal, see [mac/README.md](mac/README.md) (the EMSphInx Remote app).
+See [hpc/README.md](hpc/README.md) for HPC build instructions, Slurm job scripts, tuning and memory requirements. Measured GPU performance and its history: [hpc/performance/PERFORMANCE.md](hpc/performance/PERFORMANCE.md).
 
 ## Documentation
 

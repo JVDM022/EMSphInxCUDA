@@ -2,7 +2,7 @@
 rem Start EMSphInx Remote on Windows: runs the app in the background and opens it in your browser.
 setlocal
 set "HERE=%~dp0"
-set "APP=%HERE%..\mac\emsphinx_remote.py"
+set "APP=%HERE%..\app\emsphinx_remote.py"
 where pyw >nul 2>nul && (start "" pyw -3 "%APP%" & exit /b 0)
 where pythonw >nul 2>nul && (start "" pythonw "%APP%" & exit /b 0)
 echo EMSphInx Remote needs Python 3. Install it from https://www.python.org/downloads/windows/
