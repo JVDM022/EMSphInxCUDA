@@ -97,8 +97,8 @@
 	<section class="card">
 		<h3>1. Scan files</h3>
 		<div class="grid wide">
-			<label class="f">Patterns (.up1, .up2, .ebsp, .h5)
-				<div class="row"><input type="text" id="patfile" placeholder="C:\data\scan.up1"><button class="b" data-choose="patfile">File…</button></div>
+			<label class="f">Patterns (.up1, .up2, .ebsp, .h5<span class="winonly">, or a folder of <i>scan</i>_x#y#.jpg images</span>) <span class="hint winonly">an image folder named like the scan file is found automatically</span>
+				<div class="row"><input type="text" id="patfile" placeholder="C:\data\scan.up1"><button class="b" data-choose="patfile">File…</button><button class="b winonly" data-choose="patfile" data-kind="folder" title="A folder with one image per pattern">Folder…</button></div>
 			</label>
 			<label class="f">Scan file (.ang or OIM .osc) <span class="hint">scan size and pattern center; found automatically next to the patterns, an .osc is converted to .ang</span>
 				<div class="row"><input type="text" id="angfile" placeholder="/Users/you/data/scan.ang"><button class="b" data-choose="angfile">Choose…</button></div>
@@ -424,6 +424,7 @@ async function loadCfg() {
 	cfg = await api("config");
 	$("opkinstall").classList.toggle("hidden", cfg._platform !== "win32");
 	$("opkcard").classList.toggle("hidden", cfg._platform !== "win32");
+	document.querySelectorAll(".winonly").forEach((el) => el.classList.toggle("hidden", cfg._platform !== "win32"));  // image folders: Windows app only
 	loadOpk().catch(() => {});
 	document.querySelectorAll("[data-cfg]").forEach((el) => el.value = cfg[el.dataset.cfg] ?? "");
 	$("precision").value = cfg.precision === "mixed" ? "mixed" : "double"; updPrec();
@@ -442,7 +443,7 @@ $("savecfg").onclick = () => guard($("savecfg"), async () => {
 
 /* ---------- files ---------- */
 document.querySelectorAll("[data-choose]").forEach((b) => b.onclick = () => guard(b, async () => {
-	const r = await api("choose", {kind: b.dataset.kind || "file", prompt: b.dataset.choose === "patfile" ? "Choose the pattern file" : "Choose the .ang or .osc scan file"});
+	const r = await api("choose", {kind: b.dataset.kind || "file", prompt: b.dataset.kind === "folder" ? "Choose the folder with the pattern images" : b.dataset.choose === "patfile" ? "Choose the pattern file" : "Choose the .ang or .osc scan file"});
 	if (r.path) { $(b.dataset.choose).value = r.path; inspect(); }
 }));
 ["patfile", "angfile"].forEach((id) => $(id).addEventListener("change", inspect));
@@ -461,9 +462,10 @@ async function inspect() {
 		if (r.pattern) {
 			const p = r.pattern;
 			if (p.width) { $("patw").value = p.width; $("path").value = p.height; mark("patw", "path"); autoDelta(); }
-			info.push(`Patterns: <b>${esc(p.format)}</b>` + (p.width ? `, <b>${p.width} × ${p.height}</b> px, <b>${p.count.toLocaleString()}</b> patterns` : " (enter the pattern size below)") + `, ${(p.bytes / 1e6).toFixed(1)} MB`);
+			if (p.images) info.push(`Pattern images: <b>${p.count.toLocaleString()}</b> files named x ${p.xrange[0]}–${p.xrange[1]}, y ${p.yrange[0]}–${p.yrange[1]}. They are packed into one file for the upload and turned into a .up1 on the cluster.`);
+			else info.push(`Patterns: <b>${esc(p.format)}</b>` + (p.width ? `, <b>${p.width} × ${p.height}</b> px, <b>${p.count.toLocaleString()}</b> patterns` : " (enter the pattern size below)") + `, ${(p.bytes / 1e6).toFixed(1)} MB`);
 			$("patdset-wrap").classList.toggle("hidden", !["h5", "hdf", "hdf5", "oh5"].includes(p.format));
-			if (!$("name").value) { const base = $("patfile").value.trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop(); $("name").value = base.replace(/\.[^.]+$/, ""); }
+			if (!$("name").value) { const base = $("patfile").value.trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop(); $("name").value = p.images ? base : base.replace(/\.[^.]+$/, ""); }
 		}
 		if (r.ang) {
 			const a = r.ang;
@@ -482,7 +484,9 @@ async function inspect() {
 			if (a.sampletilt !== undefined) g.push(`sample tilt ${a.sampletilt}° (must match the master pattern, usually 70°)`);
 			$("geominfo").innerHTML = g.join(" · ");
 			const need = (hexGrid ? Math.min(...hexGrid) : a.cols) * a.rows;  // EDAX stores hex scans as rows of the shorter length
-			if (r.pattern && r.pattern.count && a.cols && r.pattern.count < need) info.push(`<b style="color:var(--bad)">the pattern file has fewer patterns than scan points</b>`);
+			if (r.pattern && r.pattern.count && a.cols && r.pattern.count < need) info.push(r.pattern.images
+				? `<b>${(need - r.pattern.count).toLocaleString()}</b> scan points have no image: they are indexed as blank patterns`
+				: `<b style="color:var(--bad)">the pattern file has fewer patterns than scan points</b>`);
 		}
 		if (!r.ang) $("geominfo").innerHTML = "<b>No .ang or .osc found next to the patterns</b>: choose it above to fill in the pattern center and scan size.";
 		else $("geominfo").innerHTML = "Highlighted boxes were read from your files. " + $("geominfo").innerHTML;
@@ -574,7 +578,8 @@ $("submit").onclick = () => guard($("submit"), async () => {
 	await followTask(r.task, $("tasklog"), $("task"));
 });
 /* ---------- batch ---------- */
-const batchList = () => $("batchfiles").value.split("\n").map((l) => l.trim()).filter(Boolean);
+// the scans in the batch box besides the one in the form, each once
+const batchList = () => [...new Set($("batchfiles").value.split("\n").map((l) => l.trim()).filter((l) => l && l !== $("patfile").value.trim()))];
 function addBatch(paths) {
 	const have = new Set(batchList()), main = $("patfile").value.trim();
 	const add = paths.filter((p) => p && p !== main && !have.has(p));
